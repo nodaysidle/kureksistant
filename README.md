@@ -13,10 +13,7 @@
   </p>
 </div>
 
-<!-- DEMO REQUIRED BEFORE PUBLISHING: replace this comment with a 12–30 second GIF/video.
-     Shot list: middle-click -> "Make this window fullscreen" -> window obeys;
-     "Check the entrance camera" -> spoken answer; "Remind me in twenty minutes to stretch" -> confirmation.
-     No narration, no cuts that hide latency. -->
+<p align="center"><img src="docs/assets/demo.gif" width="900" alt="Kureksistant demo: typed reminder via Super+Shift+K, then voice fullscreen command"></p>
 
 ## Try saying
 
