@@ -2285,18 +2285,22 @@ def run_uds_server(engine: KurekEngine):
         except Exception:
             sock_path.unlink(missing_ok=True)
 
-    # Restrict the socket inode to the owning user only.
+    # Bind under a temporary name, make it private, listen, then rename it into place:
+    # a client that sees the path can always connect (bind() creates the file before listen()).
+    tmp_path = sock_path.with_name(f".{sock_path.name}.{os.getpid()}")
+    tmp_path.unlink(missing_ok=True)
     old_umask = os.umask(0o177)
     try:
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server.bind(str(sock_path))
+        server.bind(str(tmp_path))
     finally:
         os.umask(old_umask)
     try:
-        os.chmod(sock_path, 0o600)
+        os.chmod(tmp_path, 0o600)
     except OSError as e:
-        print(f"[Kurek UDS] Warning: could not chmod 0600 {sock_path}: {e}", flush=True)
+        print(f"[Kurek UDS] Warning: could not chmod 0600 {tmp_path}: {e}", flush=True)
     server.listen(16)
+    os.replace(tmp_path, sock_path)
     print(f"[Kurek UDS] 🚀 Listening at Unix Domain Socket: {sock_path} (0600)", flush=True)
 
     def _client_handler(conn: socket.socket):
