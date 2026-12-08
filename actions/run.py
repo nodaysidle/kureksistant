@@ -1809,4 +1809,6 @@ TOOL = {
         "required": ["action"],
     },
     "handler": run,
+    # read/list/cancel only inspect or stop earlier runs: allowed while a timed-out exec is still going.
+    "concurrent_actions": ["read", "list", "cancel"],
 }
