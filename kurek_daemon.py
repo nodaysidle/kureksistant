@@ -512,6 +512,16 @@ MAX_CONTINUATIONS = 4  # an answer cut by the provider is continued this many ti
 CONTINUE_PROMPT = "Your answer was cut off. Continue exactly where it stopped. Do not repeat anything already said."
 
 
+_LOG_SPEAKER_RE = re.compile(r"\*\*(User|Kurek):\*\*")
+
+
+def _daily_log_safe(text: str) -> str:
+    """Kurek's side of a daily-log turn: no speaker labels or headings that could pose as a new
+    turn or as the owner's words. Never applied to what the owner said."""
+    text = _LOG_SPEAKER_RE.sub(r"\1:", text)
+    return re.sub(r"(?m)^(\s*)#", r"\1\\#", text)
+
+
 class KurekEngine:
     def __init__(self):
         self.state = KurekState.IDLE
@@ -1785,7 +1795,7 @@ class KurekEngine:
             daily_dir.mkdir(parents=True, exist_ok=True)
             daily_file = daily_dir / f"{today}.md"
             ts = datetime.now().strftime("%H:%M:%S")
-            entry = f"\n### [{ts}] turn\n**User:** {user_prompt.strip()}\n**Kurek:** {reply_text.strip()}\n"
+            entry = f"\n### [{ts}] turn\n**User:** {user_prompt.strip()}\n**Kurek:** {_daily_log_safe(reply_text.strip())}\n"
             with open(daily_file, "a", encoding="utf-8") as f:
                 f.write(entry)
         except Exception as e:
