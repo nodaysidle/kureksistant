@@ -50,6 +50,9 @@ jobs:
       - name: Repo rules (scripts/lint_rules.py; fails only on violations not in the baseline)
         run: python scripts/lint_rules.py --strict
 
+      - name: Types (scripts/mypy_ratchet.py; strict on memory/ and the core policy modules)
+        run: python scripts/mypy_ratchet.py --strict
+
       - name: Build kurek-trigger (-Wall -Wextra -Werror)
         run: |
           gcc -O3 -Wall -Wextra -Werror bin/kurek-trigger.c -o /tmp/kurek-trigger-ci
