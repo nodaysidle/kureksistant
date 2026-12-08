@@ -143,19 +143,6 @@ def test_spoken_continuation_is_kept_when_the_stream_raises(monkeypatch, tmp_pat
     _check_spoken_part_kept(engine, calls, reply)
 
 
-def test_a_cut_tool_round_followed_by_a_whole_answer_is_not_continued(monkeypatch, tmp_path):
-    engine = _engine(monkeypatch, tmp_path, run=lambda _name, _args: "ok")
-    tool_round = [
-        _tool_call_event("file_controller", '{"action": "read", "path": "a.md"}'),
-        {"type": "done", "full_content": "", "truncated": "length"},
-    ]
-    calls = _stream_rounds(monkeypatch, [tool_round, _said("All finished."), _said("Never asked.")])
-    reply = engine.handle_text_query("read a.md")
-    assert len(calls) == 2  # the tool round and the whole answer: no continuation request
-    assert reply == "All finished."
-    assert engine.tts.spoken == ["All finished."]
-
-
 def test_a_cut_empty_round_then_a_whole_summary_is_not_continued(monkeypatch, tmp_path):
     engine = _engine(monkeypatch, tmp_path, run=lambda _name, _args: "ok")
     tool_round = [_tool_call_event("file_controller", '{"action": "read", "path": "a.md"}')]
@@ -172,3 +159,39 @@ def test_a_cut_empty_round_then_a_whole_summary_is_not_continued(monkeypatch, tm
     assert done["type"] == "done" and done["reply"] == "All finished."
     assert "truncated" not in done
     assert engine.history[-1]["content"] == "All finished."
+
+
+def _check_tool_output_fallback_is_whole(engine, calls, reply):
+    assert len(calls) == 3  # tool round, cut empty round, summary round: no continuation request
+    assert "INVENTED." not in reply
+    assert not any("INVENTED." in s for s in engine.tts.spoken)
+    assert reply.startswith("FILE CONTENTS here.")
+    assert any("FILE CONTENTS here." in s for s in engine.tts.spoken)  # the tool's own output is what is heard
+    assert not any(m.get("content") == daemon.CONTINUE_PROMPT for call in calls for m in call["messages"])
+
+
+def test_the_tool_output_fallback_is_never_continued(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, tmp_path, run=lambda _name, _args: "FILE CONTENTS here.")
+    tool_round = [_tool_call_event("file_controller", '{"action": "read", "path": "a.md"}')]
+    cut_empty = [{"type": "done", "full_content": "", "truncated": "length"}]  # cut before its first word
+    calls = _stream_rounds(monkeypatch, [tool_round, cut_empty, cut_empty, _said("INVENTED.")])
+    reply = engine.handle_text_query("read a.md")
+    _check_tool_output_fallback_is_whole(engine, calls, reply)
+
+
+def test_the_tool_output_fallback_is_never_continued_when_the_summary_raises(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, tmp_path, run=lambda _name, _args: "FILE CONTENTS here.")
+    tool_round = [_tool_call_event("file_controller", '{"action": "read", "path": "a.md"}')]
+    cut_empty = [{"type": "done", "full_content": "", "truncated": "length"}]
+    calls = []
+
+    def fake_stream(**kw):
+        calls.append(kw)
+        n = len(calls)
+        if n == 3:
+            raise RuntimeError("connection reset")  # the summary round dies
+        yield from [tool_round, cut_empty, [], _said("INVENTED.")][n - 1]
+
+    monkeypatch.setattr(daemon, "stream_deepseek_sentences", fake_stream)
+    reply = engine.handle_text_query("read a.md")
+    _check_tool_output_fallback_is_whole(engine, calls, reply)

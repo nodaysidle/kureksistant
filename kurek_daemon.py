@@ -1347,6 +1347,7 @@ class KurekEngine:
         stream_error: str | None = None
         truncated: str | None = None  # whether the FINAL answer is still cut (set from final_truncated after the continuation loop): feeds the "incomplete" notice
         final_truncated: str | None = None  # the last round's own cut: only a cut final round is continued
+        reply_is_tool_output = False  # the reply is a tool's raw output, not the model's words: it is never "continued"
         turn_tools = list(self.openai_tools)
 
         for turn_idx in range(max_tool_turns):
@@ -1555,6 +1556,7 @@ class KurekEngine:
             # Never shortened (owner, 2026-12-08): the whole output, however long.
             output = _redact(last_tool_output.strip())
             reply_text = f"Notice: {output}" if "error" in last_tool_output.lower() else output
+            reply_is_tool_output = True  # the model never wrote this: asking it to "continue" would speak invented text and drop the output
 
         # Strip DeepSeek safety tags, thinking wrappers, and DSML markup if present
         def _strip_markup(text: str) -> str:
@@ -1571,7 +1573,8 @@ class KurekEngine:
 
         reply_text = _strip_markup(reply_text)
         continuations = 0
-        while final_truncated and reply_text and continuations < MAX_CONTINUATIONS and not self._cancel_requested:
+        while (final_truncated and reply_text and not reply_is_tool_output
+               and continuations < MAX_CONTINUATIONS and not self._cancel_requested):
             continuations += 1
             print(f"[Kurek Continue] answer ended early ({final_truncated}); asking for the rest ({continuations}/{MAX_CONTINUATIONS})", flush=True)
             more_msgs = list(messages) + [
