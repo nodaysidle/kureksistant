@@ -1,0 +1,73 @@
+{
+  "hyprctl": {
+    "actions/computer_control.py": 2,
+    "actions/computer_settings.py": 3,
+    "actions/desktop.py": 3,
+    "actions/open_app.py": 2,
+    "actions/screen_vision.py": 4,
+    "core/hyprland_watcher.py": 3
+  },
+  "module-home": {
+    "actions/code_helper.py": 1,
+    "actions/codebase.py": 1,
+    "actions/computer_control.py": 1,
+    "actions/desktop.py": 1,
+    "actions/dev_agent.py": 1,
+    "actions/draft_tool.py": 1,
+    "actions/file_controller.py": 1,
+    "actions/open_app.py": 3,
+    "actions/process_sentinel.py": 1,
+    "actions/run.py": 1,
+    "actions/workstation_radar.py": 1,
+    "core/camera_watcher.py": 5,
+    "core/claim_gate.py": 1,
+    "core/context.py": 1,
+    "core/dream_cycle.py": 1,
+    "core/proposals.py": 1,
+    "core/rules.py": 1,
+    "core/vocabulary.py": 1,
+    "scripts/rules_eval.py": 1
+  },
+  "os-branch": {
+    "actions/browser_control.py": 9,
+    "actions/clipboard_tool.py": 4,
+    "actions/computer_control.py": 2,
+    "actions/computer_settings.py": 48,
+    "actions/desktop.py": 5,
+    "actions/dev_agent.py": 1,
+    "actions/draft_tool.py": 2,
+    "actions/file_controller.py": 2,
+    "actions/flight_finder.py": 1,
+    "actions/game_updater.py": 43,
+    "actions/open_app.py": 114,
+    "actions/reminder.py": 2,
+    "actions/screen_vision.py": 2,
+    "actions/send_message.py": 2,
+    "actions/system_monitor.py": 1,
+    "actions/youtube_video.py": 4,
+    "config/__init__.py": 3,
+    "core/tts.py": 4,
+    "kurek_daemon.py": 1
+  },
+  "rules-file": {
+    "scripts/rules_eval.py": 4
+  },
+  "secret-read": {
+    "actions/codebase.py": 4,
+    "actions/computer_control.py": 1,
+    "actions/run.py": 3,
+    "actions/screen_vision.py": 1,
+    "actions/send_message.py": 1,
+    "actions/web_search.py": 1,
+    "config/__init__.py": 1,
+    "core/stt.py": 2
+  },
+  "subprocess-timeout": {
+    "scripts/bench_trigger.py": 1,
+    "scripts/setup.py": 1
+  },
+  "terminal": {
+    "actions/computer_settings.py": 5,
+    "actions/open_app.py": 14
+  }
+}

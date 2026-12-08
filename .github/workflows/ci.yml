@@ -47,6 +47,9 @@ jobs:
       - name: Ruff (rule set lives in pyproject.toml [tool.ruff.lint])
         run: ruff check .
 
+      - name: Repo rules (scripts/lint_rules.py; fails only on violations not in the baseline)
+        run: python scripts/lint_rules.py --strict
+
       - name: Build kurek-trigger (-Wall -Wextra -Werror)
         run: |
           gcc -O3 -Wall -Wextra -Werror bin/kurek-trigger.c -o /tmp/kurek-trigger-ci
