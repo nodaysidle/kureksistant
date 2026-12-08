@@ -13,10 +13,9 @@ neither can ever update a golden by accident.)
 Builders covered (found with `rg -n "You are Kurek|system_prompt|role.: .system"`):
   1. the text-path persona, kurek_daemon.KurekEngine._handle_text_query_inner (inline literal)
   2. core/context.build_messages (rules, vault anchor, memory, time, history, pinned rules)
-  3. core/live_voice.instructions
-  4. core/dream_cycle.execute_dream_cycle: the dream prompt and the proposal prompt
-  5. core/auto_recall.recall_block: the block attached to a user message that points at the past
-  6. the tool declarations the model is sent (always-sent tier, loader, live-voice subset)
+  3. core/dream_cycle.execute_dream_cycle: the dream prompt and the proposal prompt
+  4. core/auto_recall.recall_block: the block attached to a user message that points at the past
+  5. the tool declarations the model is sent (always-sent tier, loader)
 """
 from __future__ import annotations
 
@@ -34,7 +33,7 @@ import pytest
 import core.dream_cycle as dream_cycle
 import core.proposals as proposals
 import kurek_daemon as daemon
-from core import auto_recall, context, live_voice, rules, tool_tiers
+from core import auto_recall, context, rules, tool_tiers
 from memory import ledger, reference
 from tests.test_stream_errors import _make_lite_engine
 
@@ -190,16 +189,6 @@ def test_run_tool_line_for_both_shell_modes(fixed_world, monkeypatch) -> None:
     _check("prompt_run_line.txt", f"--- sandboxed ---\n{sandbox}\n\n--- KUREK_REMOTE_ALLOW_EXEC=1 ---\n{unrestricted}\n")
 
 
-def test_live_voice_instructions_are_unchanged(fixed_world, monkeypatch, tmp_path) -> None:
-    talk, tools = live_voice.instructions(False), live_voice.instructions(True)
-    monkeypatch.setattr(rules, "RULES_PATH", tmp_path / "no-rules.toml")
-    bare = live_voice.instructions(True)
-    assert "[USER RULES]" in talk and "[USER RULES]" not in bare
-    _check("prompt_live_voice.txt",
-           f"--- talk-only, with rules ---\n{talk}\n\n--- read-only tools, with rules ---\n{tools}\n\n"
-           f"--- read-only tools, no rules ---\n{bare}\n")
-
-
 def test_dream_cycle_prompts_are_unchanged(fixed_world, monkeypatch, tmp_path) -> None:
     dreams, memory = tmp_path / "dreams", tmp_path / "memory"
     memory.mkdir()
@@ -238,13 +227,11 @@ def test_tool_declarations_are_unchanged(fixed_world, monkeypatch, tmp_path) -> 
     assert tools and tools[-1]["function"]["name"] == tool_tiers.LOADER
     assert len({t["function"]["name"] for t in tools}) == len(tools)
     _check("tools_text_path.json", json.dumps(tools, indent=1, ensure_ascii=False) + "\n")
-    _check("tools_live_voice.json",
-           json.dumps(live_voice.live_tools(_openai_tools()), indent=1, ensure_ascii=False) + "\n")
 
 
 def test_golden_files_are_all_used() -> None:
-    used = {"prompt_text_path.txt", "prompt_run_line.txt", "prompt_live_voice.txt",
-            "prompt_dream_cycle.txt", "prompt_recall_block.txt", "tools_text_path.json", "tools_live_voice.json"}
+    used = {"prompt_text_path.txt", "prompt_run_line.txt",
+            "prompt_dream_cycle.txt", "prompt_recall_block.txt", "tools_text_path.json"}
     on_disk = {p.name for p in GOLDEN.glob("*")} if GOLDEN.exists() else set()
     assert on_disk <= used, f"stale golden file(s): {sorted(on_disk - used)}"
 

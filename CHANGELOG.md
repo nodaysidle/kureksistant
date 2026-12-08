@@ -7,6 +7,12 @@ and this project approximates [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **No x.ai account (`core/tts.py`, `kurek_daemon.py`, `memory/config_manager.py`):** the owner removed their x.ai account, so Kurek no longer calls x.ai or reads `XAI_API_KEY`. Speech is still x.ai's Grok voice, now Altair (was Leo), served only by OpenRouter (`x-ai/grok-voice-tts-1.0`, voice from `KUREK_TTS_VOICE`), then Gemini, then `spd-say`, in that order as before. `XAITTSEngine` is now `CloudTTSEngine`, and `kurek doctor` checks `OPENROUTER_API_KEY` instead of `XAI_API_KEY`.
+
+### Removed
+- **Live voice on the phone (`core/live_voice.py`):** the opt-in `KUREK_LIVE_VOICE` / `KUREK_LIVE_PORT` WebSocket bridge to x.ai's realtime API is gone with the account.
+
 ### Fixed
 - **No proposal for what memory already holds (`core/proposals.py`, `actions/memory_tool.py`):** `propose` refuses text that is an active ledger row (whitespace and case ignored, with or without its `key: ` prefix). `manage_memory` no longer proposes a boundary it has just saved to the ledger, which was the source of those duplicates.
 - **No cut-off proposals (`core/proposals.py`):** entries were sliced to 300 characters, so a long sentence was stored as a fragment with nothing logged. The limit (`MAX_TEXT_CHARS`) is now 1500 characters, and text over it is refused with a logged warning that names the limit instead of being stored cut.

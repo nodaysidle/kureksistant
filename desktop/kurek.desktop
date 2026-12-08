@@ -2,7 +2,7 @@
 Version=1.0
 Name=Kurek
 GenericName=AI Assistant
-Comment=Personal Autonomous AI Desktop Assistant (DeepSeek + xAI Grok TTS)
+Comment=Personal Autonomous AI Desktop Assistant (DeepSeek + Grok voice via OpenRouter)
 Exec=kurek toggle
 Terminal=false
 Type=Application

@@ -1,7 +1,7 @@
 """
 Text-to-Speech for Kurek.
 
-XAITTSEngine      – Grok voices via xAI direct or OpenRouter, then Gemini TTS,
+CloudTTSEngine    – x.ai's Grok voice, served through OpenRouter, then Gemini TTS,
                     played through the persistent mpv PipeWire sink.
 SystemSpeechEngine – local fallback via `spd-say` (speech-dispatcher), or `say`
                     on macOS.
@@ -118,7 +118,8 @@ class SystemSpeechEngine:
 # Backwards-compatible name used by older callers.
 
 
-_XAI_VOICE_MAP = {
+# Grok voice names that were renamed: the old name is accepted and mapped to the current one.
+_VOICE_ALIASES = {
     "sol": "sal",
 }
 
@@ -131,50 +132,28 @@ _GEMINI_TTS_MODELS = (
 )
 
 
-class XAITTSEngine:
-    """xAI (Grok) Cloud Text-to-Speech Engine."""
+class CloudTTSEngine:
+    """Cloud text-to-speech: x.ai's Grok voice served through OpenRouter, then Gemini.
 
-    def __init__(self, api_key: str | None = None, voice_id: str = "sal", language: str = "en"):
+    Kurek holds no x.ai account and sends nothing to x.ai directly."""
+
+    def __init__(self, voice_id: str = "altair"):
         from memory.config_manager import (
             get_gemini_key,
             get_openrouter_api_key,
-            get_xai_key,
         )
-        self.api_key = api_key or get_xai_key() or os.environ.get("XAI_API_KEY", "")
         self.openrouter_key = get_openrouter_api_key() or ""
         self.gemini_key = get_gemini_key() or ""
-        # KUREK_TTS_VOICE overrides the voice for both xAI direct and OpenRouter.
-        raw_voice = (os.environ.get("KUREK_TTS_VOICE") or voice_id or "sal").strip().lower()
-        self.voice_id = _XAI_VOICE_MAP.get(raw_voice, raw_voice)
-        self.language = language or "en"
+        # KUREK_TTS_VOICE overrides the Grok voice sent to OpenRouter.
+        raw_voice = (os.environ.get("KUREK_TTS_VOICE") or voice_id or "altair").strip().lower()
+        self.voice_id = _VOICE_ALIASES.get(raw_voice, raw_voice)
         self._fallback = SystemSpeechEngine()
         self._http = requests.Session()
 
     def synthesize(self, text: str) -> bytes | None:
-        """Return audio bytes for text: xAI direct, OpenRouter, Gemini, else None."""
+        """Return audio bytes for text: Grok voice via OpenRouter, Gemini, else None."""
         if not text.strip():
             return None
-        if self.api_key:
-            try:
-                resp = self._http.post(
-                    "https://api.x.ai/v1/tts",
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={"text": text.strip(), "voice_id": self.voice_id, "language": self.language},
-                    timeout=12,
-                )
-                if resp.status_code == 200 and resp.content:
-                    return resp.content
-                print(f"[xAI TTS] HTTP {resp.status_code}: {resp.text[:200]}")
-                if resp.status_code in (401, 402, 403) and self.openrouter_key:
-                    # Out of credits or bad key: stop paying a failed round trip per
-                    # sentence. A daemon restart tries xAI direct again.
-                    print("[xAI TTS] Switching to OpenRouter TTS until restart.")
-                    self.api_key = ""
-            except Exception as e:
-                print(f"[xAI TTS] Error: {e}")
         audio = self._synthesize_openrouter(text) if self.openrouter_key else None
         if audio is None and self.gemini_key:
             audio = self._synthesize_gemini(text)
@@ -469,14 +448,11 @@ class TTSPlayer:
 # ---------------------------------------------------------------------------
 
 def create_tts_player(config: dict) -> TTSPlayer:
-    """Build a player. tts_engine: "xai"/"grok" (default) or "system"
-    ("mac_say"/"say" accepted as aliases)."""
-    engine_name = (config.get("tts_engine") or "xai").lower()
-    if engine_name in ("xai", "grok"):
-        engine = XAITTSEngine(
-            api_key=config.get("xai_api_key", ""),
-            voice_id=config.get("tts_voice", "sal"),
-        )
+    """Build a player. tts_engine: "cloud"/"grok" (default; Grok voice via OpenRouter, then Gemini)
+    or "system" ("mac_say"/"say" accepted as aliases)."""
+    engine_name = (config.get("tts_engine") or "cloud").lower()
+    if engine_name in ("cloud", "grok"):
+        engine = CloudTTSEngine(voice_id=config.get("tts_voice", "altair"))
     else:
         engine = SystemSpeechEngine(voice=config.get("tts_voice", ""))
     return TTSPlayer(engine)

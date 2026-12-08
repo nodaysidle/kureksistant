@@ -48,9 +48,10 @@ def test_deepseek_reuses_one_session(monkeypatch):
     assert len(calls) == 2
 
 
-def test_xai_tts_reuses_one_session(monkeypatch):
+def test_cloud_tts_reuses_one_session(monkeypatch):
     monkeypatch.setattr(tts_mod.requests, "post", _no_bare_post)
-    engine = tts_mod.XAITTSEngine(api_key="xai-test")
+    monkeypatch.setattr("memory.config_manager.get_openrouter_api_key", lambda: "or-test")
+    engine = tts_mod.CloudTTSEngine()
     sessions = []
 
     def fake_post(*_a, **_k):

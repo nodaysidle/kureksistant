@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = [ROOT / "kurek_daemon.py", ROOT / "core/context.py", ROOT / "core/live_voice.py", ROOT / "core/confirm.py",
+FILES = [ROOT / "kurek_daemon.py", ROOT / "core/context.py", ROOT / "core/confirm.py",
          *sorted((ROOT / "actions").glob("*.py"))]
 _N = r"(?:one|two|three|four|five|\d+)"
 LENGTH_RULE = re.compile(

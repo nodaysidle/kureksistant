@@ -50,7 +50,6 @@ def build_engine():
 
     daemon._resolve_input_device = lambda: None
     daemon.get_deepgram_key = lambda: None
-    daemon.get_xai_key = lambda: None
     daemon.WhisperSTT = lambda **_k: None
     daemon.auto_screen_enabled = lambda: False
 

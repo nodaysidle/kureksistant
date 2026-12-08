@@ -42,7 +42,7 @@ Then add the Hyprland bindings from [docs/INSTALL.md](docs/INSTALL.md) and reloa
 
 Requirements: PipeWire, `mpv`, `grim`, `wl-clipboard`, `libnotify`, `gcc`, Python 3.10+, a microphone. The installer checks for these.
 
-Keys for the default setup: `DEEPSEEK_API_KEY` and `XAI_API_KEY`. Recommended: `GEMINI_API_KEY` for screen and camera vision. Optional: `DEEPGRAM_API_KEY`, `OPENROUTER_API_KEY`. Without cloud keys, speech recognition runs locally and speech output falls back to `spd-say`.
+Keys for the default setup: `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY` (the voice). Recommended: `GEMINI_API_KEY` for screen and camera vision. Optional: `DEEPGRAM_API_KEY`. Kurek has no x.ai account: its voice is x.ai's Grok voice Altair, served by OpenRouter. Without cloud keys, speech recognition runs locally and speech output falls back to `spd-say`.
 
 ## How it works
 
@@ -52,7 +52,7 @@ Middle-click / SUPER+SHIFT+K / kurek CLI / Kurek Remote
   -> transcribe   OpenRouter Whisper or Deepgram Nova-2 when a key is set, else local faster-whisper
   -> think        DeepSeek-Flash, with your rules, memory ledger and recent chat
   -> act          28 tool modules in actions/
-  -> speak        xAI Grok voice Sol, then OpenRouter, then Gemini, then spd-say
+  -> speak        Grok voice Altair via OpenRouter, then Gemini, then spd-say
 ```
 
 Kurek runs as a systemd user service. It has no GUI on purpose, and it is built not to cut you off while you are speaking or while a reply plays.
@@ -88,7 +88,7 @@ The opt-in camera watcher reads a local RTSP camera, detects vehicles in a regio
 - [docs/REFERENCE.md](docs/REFERENCE.md) — full `.env` configuration, file paths, security model, stack
 - [docs/ANTI-DRIFT.md](docs/ANTI-DRIFT.md) — memory invariants and rule-following evaluation
 - [docs/GLOSSARY.md](docs/GLOSSARY.md) — canonical names for every memory store
-- [docs/REMOTE.md](docs/REMOTE.md) — Kurek Remote pairing, phone settings, live voice
+- [docs/REMOTE.md](docs/REMOTE.md) — Kurek Remote pairing and phone settings
 - [docs/CAMERA.md](docs/CAMERA.md) — RTSP camera watcher configuration and behaviour
 - [.github/SECURITY.md](.github/SECURITY.md) — security policy and vulnerability reporting
 - [CHANGELOG.md](CHANGELOG.md) — release history

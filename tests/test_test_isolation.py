@@ -25,7 +25,6 @@ def test_repo_key_files_are_not_read(tmp_path_factory):
     assert config_manager.CONFIG_FILE.resolve().is_relative_to(base)
     assert config_manager.CONFIG_DIR.resolve().is_relative_to(base)
     assert screen_vision._get_gemini_api_key() == ""
-    assert config_manager.get_xai_key() in (None, "")
     assert config_manager.get_openrouter_api_key() in (None, "")
     assert config_manager.get_gemini_key() in (None, "")
 
