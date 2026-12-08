@@ -42,7 +42,7 @@ def main() -> None:
         "    • browser tools   → python -m playwright install chromium\n"
     )
     print("✅ Setup complete!")
-    print("   1) cp .env.example .env && chmod 600 .env   # add DEEPSEEK_API_KEY, XAI_API_KEY")
+    print("   1) cp .env.example .env && chmod 600 .env   # add DEEPSEEK_API_KEY, OPENROUTER_API_KEY")
     print("   2) ./install_linux.sh     # CLI, trigger, desktop entry, systemd unit")
     print("   3) kurek start            # or: ./launch_kurek.sh")
     print("   4) kurek doctor")

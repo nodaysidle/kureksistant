@@ -69,7 +69,6 @@ def _make_lite_engine(monkeypatch):
         ),
     )
     monkeypatch.setattr(daemon, "get_deepgram_key", lambda: None)
-    monkeypatch.setattr(daemon, "get_xai_key", lambda: None)
     monkeypatch.setattr(daemon, "WhisperSTT", lambda **_k: None)
 
     class _FakeTTS:

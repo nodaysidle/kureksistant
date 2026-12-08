@@ -46,7 +46,7 @@ kurek logs -f
 
 ## Keys
 
-Edit `.env` after the installer runs. The minimum is `DEEPSEEK_API_KEY` and `XAI_API_KEY`. Every setting is listed in [REFERENCE.md](REFERENCE.md#configuration-env).
+Edit `.env` after the installer runs. The minimum is `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY`. The voice is x.ai's Grok voice Altair, served by OpenRouter; Kurek has no x.ai account. Every setting is listed in [REFERENCE.md](REFERENCE.md#configuration-env).
 
 ## Check the install
 

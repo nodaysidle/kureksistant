@@ -182,9 +182,8 @@ run_doctor() {
         doc_fail ".env missing" "cp $DIR/.env.example $env_file && chmod 600 $env_file, then add keys"
     fi
     check_key DEEPSEEK_API_KEY required "LLM brain: set DEEPSEEK_API_KEY in .env (platform.deepseek.com)"
-    check_key XAI_API_KEY required "Grok TTS: set XAI_API_KEY in .env (without it Kurek falls back to spd-say)"
     check_key GEMINI_API_KEY required "Gemini-backed tools (web search, screen vision): set GEMINI_API_KEY"
-    check_key OPENROUTER_API_KEY optional "Decision-1 auto screen-context; also sends prompt text to OpenRouter"
+    check_key OPENROUTER_API_KEY required "Grok voice (x.ai's voice, served by OpenRouter) and Decision-1 auto screen-context; without it speech falls back to Gemini, then spd-say. Sends prompt text to OpenRouter"
     check_key DEEPGRAM_API_KEY optional "cloud STT; local faster-whisper is used without it"
     check_key TYPESAFE_API_KEY optional "Jev memory triage / screen-context fallback"
 
@@ -218,7 +217,7 @@ run_doctor() {
     check_bin brightnessctl optional "sudo pacman -S brightnessctl"
     check_bin grim optional "sudo pacman -S grim (screenshots / screen vision)"
     check_bin wl-copy optional "sudo pacman -S wl-clipboard"
-    check_bin spd-say optional "sudo pacman -S speech-dispatcher (fallback voice if xAI TTS fails)"
+    check_bin spd-say optional "sudo pacman -S speech-dispatcher (fallback voice if the cloud voice fails)"
     check_bin tailscale optional "only needed for the Android remote"
 
     echo "Microphone"

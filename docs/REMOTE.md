@@ -26,12 +26,6 @@ If Tailscale has no IPv4 address yet, the daemon listens on loopback and retries
 | `KUREK_BIND` | empty | Explicit bind host, for example `127.0.0.1`. `0.0.0.0` exposes every interface, so only use it if you understand the risk. |
 | `KUREK_REMOTE_ALLOW_EXEC` | off | Lets remote prompts run `desktop_control`, `code_helper`, `dev_agent`, `run` and `codebase`. It also enables the unrestricted shell in `run`, locally and remotely. |
 | `KUREK_REMOTE_LOCAL_TTS` | off | Set to `1` so remote prompts also speak on the PC. By default they are silent on the PC. |
-| `KUREK_LIVE_VOICE` | off | Set to `1` to enable real-time voice calls from the phone. |
-| `KUREK_LIVE_PORT` | `8791` | Port for the live voice socket at `ws://<host>:<port>/live`. |
-
-## Live voice
-
-Live voice is talk-only, uses xAI speech-to-speech, and is billed per minute by xAI. It needs `KUREK_REMOTE_TOKEN` and exposes only the read-only tools.
 
 ## Alerts
 

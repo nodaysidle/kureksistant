@@ -8,7 +8,7 @@ Connects with:
   • Android remote app over Tailscale (/remote/prompt, SSE)
   • Brain: DeepSeek API (deepseek-flash, served by DeepSeek-V4.1-Flash)
   • STT: OpenRouter Whisper / Deepgram Nova-2, local faster-whisper fallback
-  • xAI Grok TTS (Sol) via persistent mpv PipeWire sink
+  • Grok TTS (x.ai voice, served through OpenRouter) via persistent mpv PipeWire sink
 """
 import base64
 import hmac
@@ -46,7 +46,6 @@ from memory.config_manager import (
     get_gemini_key,
     get_openrouter_api_key,
     get_user_name,
-    get_xai_key,
     load_api_keys,
     get_remote_token,
 )
@@ -56,7 +55,6 @@ from core.decision_client import (
     query_needs_screen,
 )
 from core.llm_client import brain_name, stream_deepseek_sentences
-from core.live_voice import live_voice_enabled, start_live_servers
 from core.tts import create_tts_player, set_announcer
 from core.stt import DeepgramSTT, FallbackSTT, OpenRouterSTT, STTError, WhisperSTT
 from core.action_loader import discover_actions
@@ -498,8 +496,8 @@ def classify_confirmation_reply(text: str) -> bool | None:
 # A new prompt cancels the running turn and waits this long for it to unwind: a tool may run 120 s
 # (ActionRegistry.run timeout in core/action_loader.py) and a DeepSeek read may block 30 s.
 QUERY_WAIT_S = 150.0
-# Speech that shows no progress this long is stuck: one sentence's voice chain is at most 84 s (xAI 12 +
-# OpenRouter 12 + 4 Gemini x 15) and a local player at most 125 s (spd-say -w 120 s + its 5 s probe).
+# Speech that shows no progress this long is stuck: one sentence's voice chain is at most 72 s (OpenRouter 12 +
+# 4 Gemini x 15) and a local player at most 125 s (spd-say -w 120 s + its 5 s probe).
 TTS_STALL_S = 180.0
 ANNOUNCE_MAX_WAIT_S = 300.0  # a background message waits this long for a quiet moment, then becomes a notification
 ANNOUNCE_POLL_S = 0.25
@@ -620,14 +618,12 @@ class KurekEngine:
                 print(f"[Kurek] Whisper load error: {e}")
                 self.stt = None
 
-        # TTS: Grok voice via xAI direct or OpenRouter, then Gemini; spd-say with no key.
-        # Only the xAI key goes in as xai_api_key: the engine looks up the OpenRouter and
-        # Gemini keys itself, and must never send them to api.x.ai.
-        xai_key = get_xai_key()
-        voice_key = xai_key or get_openrouter_api_key() or get_gemini_key()
+        # TTS: x.ai's Grok voice served through OpenRouter, then Gemini; spd-say with no key.
+        # The engine looks up the OpenRouter and Gemini keys itself.
+        voice_key = get_openrouter_api_key() or get_gemini_key()
         if voice_key:
-            print(f"[Kurek] Using Grok Cloud TTS (voice: {os.environ.get('KUREK_TTS_VOICE') or 'sal'}), xAI, OpenRouter, then Gemini…")
-            self.tts = create_tts_player({"tts_engine": "xai", "tts_voice": "sal", "xai_api_key": xai_key or ""})
+            print(f"[Kurek] Using Grok Cloud TTS (x.ai Grok voice {os.environ.get('KUREK_TTS_VOICE') or 'altair'}, served through OpenRouter), then Gemini…")
+            self.tts = create_tts_player({"tts_engine": "cloud", "tts_voice": "altair"})
         else:
             print("[Kurek] No cloud voice key — using local spd-say voice")
             self.tts = create_tts_player({"tts_engine": "system"})
@@ -701,17 +697,17 @@ class KurekEngine:
         self._history_lock = threading.RLock()
         self._report_startup_problems(voice_key)
 
-    def _report_startup_problems(self, xai_key: str | None) -> None:
+    def _report_startup_problems(self, voice_key: str | None) -> None:
         """One notification at startup listing anything that will break usage."""
         problems = []
         if brain_problem := brain_key_problem():
             problems.append(brain_problem)
         if self.stt is None:
             problems.append("No speech recognition (faster-whisper failed to load, no cloud STT key).")
-        if not xai_key and not shutil.which("spd-say"):
-            problems.append("No voice: set XAI_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, or install speech-dispatcher (spd-say).")
-        elif not xai_key:
-            problems.append("No cloud voice key (xAI, OpenRouter, Gemini) — using the robotic spd-say voice.")
+        if not voice_key and not shutil.which("spd-say"):
+            problems.append("No voice: set OPENROUTER_API_KEY or GEMINI_API_KEY, or install speech-dispatcher (spd-say).")
+        elif not voice_key:
+            problems.append("No cloud voice key (OpenRouter, Gemini) — using the robotic spd-say voice.")
         if not shutil.which("mpv"):
             problems.append("mpv not installed — cloud speech cannot play.")
         if self.input_device is None:
@@ -2411,12 +2407,8 @@ def _start_http_server(host: str, port: int) -> ThreadingHTTPServer:
     return server
 
 
-def _tailscale_rebind_loop(port: int, bound_hosts: set[str], stop_event: threading.Event,
-                           on_bound=None) -> None:
-    """Retry Tailscale bind until an IPv4 appears; never crash the daemon.
-    on_bound(ip), when given, runs for each newly bound IP (live voice) until it succeeds: when it
-    raises or returns False it is retried on the next pass, and once it succeeded never again."""
-    live_pending: list[str] = []
+def _tailscale_rebind_loop(port: int, bound_hosts: set[str], stop_event: threading.Event) -> None:
+    """Retry Tailscale bind until an IPv4 appears; never crash the daemon."""
     while not stop_event.wait(5.0):
         try:
             require_strong_remote_token_for_bind()
@@ -2432,40 +2424,11 @@ def _tailscale_rebind_loop(port: int, bound_hosts: set[str], stop_event: threadi
                     f"[Kurek Server] Tailscale interface ready — bound remote HTTP on {ts_ip}:{port}",
                     flush=True,
                 )
-                if on_bound is not None:
-                    live_pending.append(ts_ip)
             except OSError as exc:
                 print(
                     f"[Kurek Server] Could not bind Tailscale address {ts_ip}:{port}: {exc}",
                     flush=True,
                 )
-        for ip in list(live_pending):
-            try:
-                started = on_bound(ip) is not False
-            except Exception as exc:
-                started = False
-                print(f"[Kurek Server] Live voice on {ip} did not start: {exc}; retrying", flush=True)
-            if started:
-                live_pending.remove(ip)
-
-
-def _live_authorized(authorization: str | None) -> bool:
-    # Live voice spends xAI minutes, so it needs the token even on loopback.
-    token = get_remote_token()
-    provided = parse_bearer_token(authorization)
-    return remote_token_is_strong(token) and provided is not None and tokens_match(provided, token)
-
-
-def _live_starter(engine: KurekEngine):
-    """start(host) serves live voice on one host and says whether it bound; None when live voice is
-    off (KUREK_LIVE_VOICE)."""
-    if not live_voice_enabled():
-        return None
-
-    def start(host: str) -> bool:
-        return host in start_live_servers([host], _live_authorized, engine.openai_tools,
-                                          lambda name, args: engine._run_tool(name, args, remote=True))
-    return start
 
 
 def run_server(engine: KurekEngine, port: int = 8790):
@@ -2510,16 +2473,11 @@ def run_server(engine: KurekEngine, port: int = 8790):
         bound.add("127.0.0.1")
         print(f"[Kurek Server] 🚀 Listening at http://127.0.0.1:{port}", flush=True)
 
-    start_live = _live_starter(engine)
-    if start_live:
-        for host in sorted(bound):
-            start_live(host)
-
     stop_event = threading.Event()
     if watch_tailscale:
         threading.Thread(
             target=_tailscale_rebind_loop,
-            args=(port, bound, stop_event, start_live),
+            args=(port, bound, stop_event),
             name="kurek-tailscale-rebind",
             daemon=True,
         ).start()

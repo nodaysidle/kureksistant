@@ -4,52 +4,45 @@ from types import SimpleNamespace
 import core.tts as tts_mod
 
 
-def test_xai_out_of_credits_switches_to_openrouter(monkeypatch):
+def test_speech_goes_to_openrouter_with_the_grok_voice_model(monkeypatch):
     monkeypatch.setattr(
         "memory.config_manager.get_openrouter_api_key", lambda: "or-test"
     )
     monkeypatch.delenv("KUREK_TTS_MODEL", raising=False)
     monkeypatch.delenv("KUREK_TTS_VOICE", raising=False)
-    engine = tts_mod.XAITTSEngine(api_key="xai-test", voice_id="sol")
+    engine = tts_mod.CloudTTSEngine(voice_id="sol")
     urls, bodies = [], []
 
     def fake_post(url, **kw):
         urls.append(url)
         bodies.append(kw["json"])
-        if "x.ai" in url:
-            return SimpleNamespace(status_code=403, content=b"", text="no credits")
         return SimpleNamespace(status_code=200, content=b"ID3or", text="")
 
     monkeypatch.setattr(engine._http, "post", fake_post)
     assert engine.synthesize("One.") == b"ID3or"
     assert engine.synthesize("Two.") == b"ID3or"
-    # xAI tried once, then skipped; OpenRouter gets the same Sol voice.
-    assert sum("x.ai" in u for u in urls) == 1
+    assert urls == ["https://openrouter.ai/api/v1/audio/speech"] * 2
     assert bodies[-1]["model"] == "x-ai/grok-voice-tts-1.0"
-    assert bodies[-1]["voice"] == "sal"
+    assert bodies[-1]["voice"] == "sal"  # the old name sol maps to sal
 
 
 def test_no_keys_returns_none(monkeypatch):
     monkeypatch.setattr("memory.config_manager.get_gemini_key", lambda: "")
     monkeypatch.setattr("memory.config_manager.get_openrouter_api_key", lambda: None)
-    monkeypatch.setattr("memory.config_manager.get_xai_key", lambda: None)
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
-    engine = tts_mod.XAITTSEngine()
+    engine = tts_mod.CloudTTSEngine()
     assert engine.synthesize("Hi.") is None
 
 
-def test_voice_env_overrides_both_routes(monkeypatch):
+def test_voice_env_overrides_the_voice(monkeypatch):
     monkeypatch.setattr("memory.config_manager.get_openrouter_api_key", lambda: "or")
     monkeypatch.setenv("KUREK_TTS_VOICE", "Leo")
-    assert tts_mod.XAITTSEngine(api_key="x", voice_id="sal").voice_id == "leo"
+    assert tts_mod.CloudTTSEngine(voice_id="sal").voice_id == "leo"
 
 
 def _gemini_only_engine(monkeypatch):
     monkeypatch.setattr("memory.config_manager.get_gemini_key", lambda: "gem")
     monkeypatch.setattr("memory.config_manager.get_openrouter_api_key", lambda: "or")
-    monkeypatch.setattr("memory.config_manager.get_xai_key", lambda: None)
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
-    return tts_mod.XAITTSEngine()
+    return tts_mod.CloudTTSEngine()
 
 
 def test_gemini_rotates_models_on_429(monkeypatch):

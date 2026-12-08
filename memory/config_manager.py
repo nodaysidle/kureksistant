@@ -65,7 +65,6 @@ def load_api_keys() -> dict:
     for k in [
         "DEEPSEEK_API_KEY",
         "DEEPGRAM_API_KEY",
-        "XAI_API_KEY",
         "GEMINI_API_KEY",
         "OPENROUTER_API_KEY",
         "TYPESAFE_API_KEY",
@@ -99,11 +98,6 @@ def get_deepgram_key() -> str | None:
     import os
     keys = load_api_keys()
     return keys.get("DEEPGRAM_API_KEY") or keys.get("deepgram_api_key") or os.environ.get("DEEPGRAM_API_KEY")
-
-def get_xai_key() -> str | None:
-    import os
-    keys = load_api_keys()
-    return keys.get("XAI_API_KEY") or keys.get("xai_api_key") or os.environ.get("XAI_API_KEY")
 
 def get_typesafe_key() -> str | None:
     import os

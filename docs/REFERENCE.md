@@ -9,9 +9,8 @@ Settings live in `.env` inside the install directory (loaded by `kurek.service` 
 | Variable | Needed | Purpose |
 |---|---|---|
 | `DEEPSEEK_API_KEY` | Yes | Reasoning and tool dispatch (DeepSeek-Flash via `api.deepseek.com`). |
-| `XAI_API_KEY` | Yes | Speech synthesis (xAI Grok TTS, voice Sol). Without it, speech falls through the TTS chain. |
+| `OPENROUTER_API_KEY` | Yes | Speech synthesis: x.ai's Grok voice Altair, served by OpenRouter (changed from Leo to Altair on 2026-12-08). Kurek holds no x.ai account. Without it, speech falls through to Gemini, then `spd-say`. Also primary STT (voice audio sent to OpenRouter Whisper) and typed decisions (`typesafe/jev-1.14`, then `microsoft/microsoft-decision-1`). |
 | `GEMINI_API_KEY` | Recommended | Screen vision and Gemini-backed tools. `kurek doctor` reports it missing as a failure. |
-| `OPENROUTER_API_KEY` | Optional | Primary STT (voice audio sent to OpenRouter Whisper) and typed decisions (`typesafe/jev-1.14`, then `microsoft/microsoft-decision-1`). |
 | `DEEPGRAM_API_KEY` | Optional | Deepgram Nova-2 STT (voice audio sent to Deepgram). |
 | `KUREK_STT_PROVIDER`, `KUREK_STT_LANGUAGE`, `KUREK_WHISPER_MODEL` | Optional | Cloud STT preference (`openrouter` default, or `deepgram`), pinned language, and local `faster-whisper` model (`base.en` default; `base` or `small` for other languages). |
 | `KUREK_SILENCE_DURATION`, `KUREK_SILENCE_GROWTH`, `KUREK_SILENCE_MAX_EXTRA` | Optional | Adaptive pause window: 3.0 s base + 0.3 s per second spoken, up to 2.0 s extra. |
@@ -21,7 +20,8 @@ Settings live in `.env` inside the install directory (loaded by `kurek.service` 
 | `KUREK_USER_NAME`, `INPUT_DEVICE` | Optional | How Kurek addresses you; microphone name substring. |
 | `KUREK_AUTO_SCREEN` | Optional | Set `1` to run a screen-context decision before every answer (off by default). |
 | `KUREK_REMOTE_TOKEN`, `KUREK_REMOTE_BIND` | For phone | 32+ character Bearer token (`openssl rand -hex 32`) and `tailscale`. |
-| `KUREK_REMOTE_ALLOW_EXEC`, `KUREK_REMOTE_LOCAL_TTS`, `KUREK_LIVE_VOICE` | Optional | Remote exec/unrestricted shell, speak remote replies on PC, and live voice WebSocket (`8791`). |
+| `KUREK_REMOTE_ALLOW_EXEC`, `KUREK_REMOTE_LOCAL_TTS` | Optional | Remote exec/unrestricted shell, and speak remote replies on PC. |
+| `KUREK_TTS_VOICE`, `KUREK_TTS_MODEL`, `KUREK_GEMINI_VOICE` | Optional | The OpenRouter Grok voice (default `altair`; also `eve`, `ara`, `rex`, `sal`, `leo`), the OpenRouter speech model (`x-ai/grok-voice-tts-1.0`), and the Gemini fallback voice (`Charon`). |
 
 `.env.example` also documents dictionary corrections (`KUREK_VOCAB_FILE`, read from reverseduo's `dictionary.json`), the observe-only claim gate (`KUREK_CLAIM_GATE`), project roots (`KUREK_CODEBASE_ROOTS`), Hermes continuity (`HERMES_PROFILE`, `HERMES_MEMORIES_DIR`), memory prompt cap (`KUREK_MEMORY_FILE_MAX_CHARS`), and per-turn timing logs (`KUREK_TIMING=1`).
 
@@ -40,7 +40,7 @@ Settings live in `.env` inside the install directory (loaded by `kurek.service` 
 | Proposed rules | `~/kurek_proposed_rules.md` |
 | Bare-name notes | `~/Downloads/KUREK/NOTES` |
 | Control socket | `$XDG_RUNTIME_DIR/kurek.sock` |
-| HTTP / Live voice | `127.0.0.1:8790` (plus Tailscale IPv4 when enabled); live voice on `8791` |
+| HTTP | `127.0.0.1:8790` (plus Tailscale IPv4 when enabled) |
 
 ## Security model
 
@@ -72,7 +72,7 @@ kurek status      # print daemon state
 | Symptom | Likely cause |
 |---|---|
 | No answer at all | `DEEPSEEK_API_KEY` is missing or the network is down. The brain requires internet; only STT has a local fallback. |
-| Robotic or silent voice | xAI failed (missing key or credits) and speech fell through to `spd-say`. On Gemini's free tier, long replies can drop sentences due to rate limits. |
+| Robotic or silent voice | OpenRouter and Gemini both failed (missing key or credits) and speech fell through to `spd-say`. On Gemini's free tier, long replies can drop sentences due to rate limits. |
 | Daemon restarted mid-turn | `kurek.service` enforces `MemoryHigh=512M` and `MemoryMax=600M`. Crossing the cap triggers a systemd restart. |
 | `TIMED OUT` from a tool | Tool ran past 120 s. Python cannot forcibly kill it, so it may finish in the background; Kurek does not retry it. |
 | Phone shows Offline or Busy | Offline: wrong host, port, or token, or Tailscale is down. Busy: daemon is still finishing the previous turn. |
@@ -88,5 +88,5 @@ kurek status      # print daemon state
 | **Transcribe** | `core/stt.py`: OpenRouter Whisper, then Deepgram Nova-2, then local `faster-whisper` | Failed cloud STT retries that utterance locally on `faster-whisper` |
 | **Think** | `core/llm_client.py`: DeepSeek-Flash via `api.deepseek.com` | One retry before output: immediate on dropped connection, 1 s backoff on 429/5xx |
 | **Act** | `core/action_loader.py` (27 modules in `actions/`, 120 s timeout) | Reported as timed out, never as success, never retried |
-| **Speak** | `core/tts.py` into persistent `mpv` sink (`core/mpv_sink.py`) on PipeWire | xAI Grok (Sol), then OpenRouter, then Gemini (Charon), then `spd-say` |
+| **Speak** | `core/tts.py` into persistent `mpv` sink (`core/mpv_sink.py`) on PipeWire | x.ai's Grok voice Altair via OpenRouter, then Gemini (Charon), then `spd-say` |
 | **Checks** | `ruff`, `pytest`, `scripts/verify.sh` | Isolated verification that never touches the live database or port |

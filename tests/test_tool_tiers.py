@@ -6,7 +6,6 @@ from pathlib import Path
 import kurek_daemon as daemon
 from core import tool_tiers
 from core.action_loader import discover_actions
-from core.live_voice import READ_ONLY_TOOLS
 from tests.test_stream_errors import _make_lite_engine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,10 +23,6 @@ def _names(tools) -> list[str]:
 def test_every_deferred_name_is_a_real_action():
     names = discover_actions(ROOT / "actions", logger=lambda _m: None).names()
     assert tool_tiers.DEFERRED <= names
-
-
-def test_live_voice_keeps_its_tools():
-    assert not set(READ_ONLY_TOOLS) & tool_tiers.DEFERRED
 
 
 def test_split_preserves_order():
