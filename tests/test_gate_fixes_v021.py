@@ -149,6 +149,88 @@ def test_timed_out_tool_is_not_success_and_not_retried():
     assert len(calls) == 2
 
 
+def _concurrent_registry(handler, concurrent=("cancel",)):
+    rec = _Rec(handler)
+    rec.concurrent_actions = frozenset(concurrent)
+    reg = action_loader.ActionRegistry.__new__(action_loader.ActionRegistry)
+    reg._actions = {"t": rec}
+    reg._logger = lambda *_: None
+    return reg
+
+
+def test_declared_concurrent_actions_pass_a_stuck_call():
+    release = threading.Event()
+
+    def handler(parameters=None, **_):
+        if parameters["action"] == "exec":
+            release.wait(10)
+            return "exec done"
+        return f"ok {parameters['action']}"
+
+    reg = _concurrent_registry(handler)
+    try:
+        assert reg.run("t", {"action": "exec"}, timeout=0.2).startswith("TIMED OUT")
+        assert reg.run("t", {"action": "cancel"}, timeout=2) == "ok cancel"
+        # A second exec is still refused, and so is an undeclared sub-action.
+        assert reg.run("t", {"action": "exec"}, timeout=0.2).startswith("TIMED OUT (not retried)")
+        assert reg.run("t", {"action": "read"}, timeout=2).startswith("TIMED OUT (not retried)")
+    finally:
+        release.set()
+
+
+def test_a_timed_out_concurrent_call_does_not_replace_the_stuck_one():
+    exec_release = threading.Event()
+    cancel_release = threading.Event()
+    calls = []
+
+    def handler(parameters=None, **_):
+        calls.append(parameters["action"])
+        if parameters["action"] == "exec":
+            exec_release.wait(10)
+            return "exec done"
+        cancel_release.wait(10)
+        return "cancel done"
+
+    reg = _concurrent_registry(handler)
+    try:
+        assert reg.run("t", {"action": "exec"}, timeout=0.2).startswith("TIMED OUT")
+        exec_future = reg._timed_out_running["t"]
+        assert reg.run("t", {"action": "cancel"}, timeout=0.2).startswith("TIMED OUT")
+        assert calls == ["exec", "cancel"]  # the cancel really ran beside the stuck exec
+        assert reg._timed_out_running["t"] is exec_future
+        # Release only the cancel and let it finish: exec must still be locked out.
+        cancel_release.set()
+        time.sleep(0.3)
+        assert reg.run("t", {"action": "exec"}, timeout=0.2).startswith("TIMED OUT (not retried)")
+        assert calls.count("exec") == 1
+    finally:
+        exec_release.set()
+        cancel_release.set()
+
+
+def test_run_tool_declares_read_list_cancel_concurrent():
+    import actions.run as run_mod
+
+    rec = action_loader._validate(run_mod, "run.py")
+    assert rec.valid
+    assert rec.concurrent_actions == frozenset({"read", "list", "cancel"})
+
+
+def test_bad_concurrent_actions_is_rejected():
+    import types
+
+    mod = types.SimpleNamespace(TOOL={
+        "name": "t",
+        "description": "a tool",
+        "parameters": {"type": "OBJECT", "properties": {}},
+        "handler": lambda parameters=None, **_: "ok",
+        "concurrent_actions": "cancel",
+    })
+    rec = action_loader._validate(mod, "t.py")
+    assert rec.valid is False
+    assert "concurrent_actions" in rec.error
+
+
 @pytest.mark.parametrize("side,x", [("left", 0), ("right", 1270)])
 def test_hyprland_snap_is_real_half_screen(monkeypatch, side, x):
     import json

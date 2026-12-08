@@ -32,7 +32,8 @@ def test_default_exec_refuses_arbitrary_command(monkeypatch, tmp_path) -> None:
     marker = tmp_path / "pwned"
     out = run_mod.run({"action": "exec", "cmd": f"touch {marker} && echo hi"})
     assert not marker.exists()
-    assert "Exit: 0" not in out
+    # The gate's own refusal, not just "no success": a crash or a timeout must not pass for a refusal.
+    assert out.startswith("Refused: Shell metacharacter or chaining operator '&&'"), out
 
 
 def test_default_descriptions_do_not_advertise_any_command() -> None:

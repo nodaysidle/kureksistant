@@ -42,6 +42,9 @@ def test_order_and_hash_follow_file_bytes(tmp_path: Path) -> None:
         '[[rule]]\nid = "x"\ntext = "   "\n',
         '[[rule]]\nid = "x"\ntext = "a"\n[[rule]]\nid = "x"\ntext = "b"\n',
         'rule = "not a table array"\n',
+        'rule = ["be brief"]\n',
+        "rule = [1]\n",
+        'rule = [{id = "a", text = "t"}, "x"]\n',
     ],
 )
 def test_malformed_file_raises(tmp_path: Path, body: str) -> None:
@@ -62,6 +65,12 @@ def test_prompt_block_carries_rule_text(tmp_path: Path) -> None:
 
 def test_prompt_block_flags_unreadable_file(tmp_path: Path) -> None:
     assert prompt_block(_write(tmp_path, "[[rule]\n")) == RULES_UNAVAILABLE
+
+
+def test_non_table_rule_degrades_instead_of_crashing(tmp_path: Path) -> None:
+    p = _write(tmp_path, 'rule = ["be brief"]\n')
+    assert prompt_block(p) == RULES_UNAVAILABLE
+    assert pinned_block(p) == ""
 
 
 def test_pin_defaults_to_false_and_reads_true(tmp_path: Path) -> None:

@@ -45,6 +45,7 @@ class ActionRecord:
     description: str = ""
     parameters: dict = field(default_factory=lambda: dict(_DEFAULT_PARAMS))
     handler: Optional[Callable] = None
+    concurrent_actions: frozenset = frozenset()
     file: str = ""
     valid: bool = False
     error: str = ""
@@ -77,14 +78,18 @@ class ActionRegistry:
         running = getattr(self, "_timed_out_running", None)
         if running is None:
             running = self._timed_out_running = {}
+        # Sub-actions a tool declares safe (e.g. run's read/list/cancel) may run beside a stuck call; they never take its place in the lockout.
+        sub = str((parameters or {}).get("action", "")).strip().lower() if isinstance(parameters, dict) else ""
+        beside_stuck = sub in getattr(rec, "concurrent_actions", ())
         prev = running.get(name)
-        if prev is not None and not prev.done():
+        if prev is not None and not prev.done() and not beside_stuck:
             # Never start a second copy while an earlier timed-out call may
             # still be producing side effects.
             return (f"TIMED OUT (not retried): tool '{name}' is still running from an "
                     "earlier call that timed out. It was NOT run again. Do not report "
                     "success; tell the user it may still be in progress.")
-        running.pop(name, None)
+        if not beside_stuck:
+            running.pop(name, None)
         import concurrent.futures
         # NOTE: Python cannot kill a running thread. On timeout we return to the
         # caller immediately and shut the executor down with wait=False, so the
@@ -98,7 +103,7 @@ class ActionRegistry:
             res = future.result(timeout=timeout)
             return res or "Done."
         except concurrent.futures.TimeoutError:
-            if not future.cancel():
+            if not future.cancel() and not beside_stuck:
                 running[name] = future
             self._logger(f"Action '{name}' timed out after {timeout}s.")
             return timeout_result(name, timeout)
@@ -157,8 +162,14 @@ def _validate(module, filename: str) -> ActionRecord:
         return ActionRecord(name=name, file=filename,
                             error="TOOL['handler'] missing or not callable.")
 
+    concurrent = tool.get("concurrent_actions", ())
+    if not isinstance(concurrent, (list, tuple, frozenset, set)) or not all(isinstance(a, str) for a in concurrent):
+        return ActionRecord(name=name, file=filename,
+                            error="TOOL['concurrent_actions'] must be a list of action names.")
+
     return ActionRecord(name=name, description=description.strip(), parameters=parameters,
-                        handler=handler, file=filename, valid=True, error="")
+                        handler=handler, concurrent_actions=frozenset(a.strip().lower() for a in concurrent),
+                        file=filename, valid=True, error="")
 
 
 def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,

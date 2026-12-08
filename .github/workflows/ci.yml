@@ -59,4 +59,11 @@ jobs:
       - name: Test suite (offline / no API keys)
         # pyautogui imports mouseinfo, which requires DISPLAY (KeyError without X).
         # Deselect: needs host-installed grok-bot.desktop (absent on GitHub runners).
-        run: xvfb-run -a pytest -q tests/ --deselect tests/test_open_app_grokbot.py::test_find_grok_desktop_file
+        # A test skipped because a Python package is missing is a failure: dev deps must be installed.
+        shell: bash
+        run: |
+          xvfb-run -a pytest -q -rs tests/ --deselect tests/test_open_app_grokbot.py::test_find_grok_desktop_file | tee "$RUNNER_TEMP/pytest.out"
+          if grep -qE '^SKIPPED.*could not import' "$RUNNER_TEMP/pytest.out"; then
+            echo "::error::a test was skipped for a missing Python package; add it to requirements-dev.txt"
+            exit 1
+          fi

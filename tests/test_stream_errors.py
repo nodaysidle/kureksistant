@@ -193,3 +193,23 @@ def test_handle_text_query_uncaught_exception_resets_idle(monkeypatch) -> None:
     monkeypatch.setattr(daemon, "stream_deepseek_sentences", explode)
     engine.handle_text_query("ping")
     assert engine.state == daemon.KurekState.IDLE
+
+
+def test_failure_notice_is_queued_not_spoken_over_the_reply(monkeypatch) -> None:
+    import kurek_daemon as daemon
+
+    engine = _make_lite_engine(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(engine.tts, "speak", lambda text, *a, **k: calls.append(("speak", text)))
+    monkeypatch.setattr(engine.tts, "enqueue", lambda text, *a, **k: calls.append(("enqueue", text)))
+
+    def half_then_boom(**_kwargs):
+        yield {"type": "sentence", "sentence": "Here is the first part of the answer."}
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(daemon, "stream_deepseek_sentences", half_then_boom)
+    engine.handle_text_query("ping")
+    assert ("enqueue", "Here is the first part of the answer.") in calls  # the reply was already playing
+    assert ("enqueue", "Something went wrong handling that request.") in calls
+    assert not any(kind == "speak" for kind, _ in calls)  # speak() would drop the queued reply
+    assert engine.state == daemon.KurekState.IDLE

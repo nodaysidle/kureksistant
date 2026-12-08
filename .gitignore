@@ -99,3 +99,9 @@ transcript_full.jsonl
 *.aacpcap
 .env.local
 .env.*.local
+
+# Stray editor/agent backups inside the tree (keep backups under .backups/ instead)
+*.bak
+*.bak.*
+*.bak-*
+*.orig
