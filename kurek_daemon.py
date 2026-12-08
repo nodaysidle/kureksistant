@@ -540,6 +540,10 @@ class KurekEngine:
             self.actions = discover_actions(BASE_DIR / "actions")
             action_count = len(self.actions.names()) if hasattr(self.actions, "names") else 0
             print(f"[Kurek] Loaded {action_count} actions.")
+            rejected = self.actions.rejected() if hasattr(self.actions, "rejected") else []
+            if rejected:
+                print(f"[Kurek] WARNING: {len(rejected)} action(s) NOT loaded: "
+                      + "; ".join(f"{f} ({reason})" for f, reason in rejected))
         except Exception as e:
             print(f"[Kurek] Action loader notice: {e}")
             self.actions = None
