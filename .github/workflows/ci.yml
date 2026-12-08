@@ -47,6 +47,9 @@ jobs:
       - name: Ruff (rule set lives in pyproject.toml [tool.ruff.lint])
         run: ruff check .
 
+      - name: Ruff ratchet (blind excepts and global; counts per file, only new ones fail)
+        run: python scripts/ruff_ratchet.py --strict
+
       - name: Repo rules (scripts/lint_rules.py; fails only on violations not in the baseline)
         run: python scripts/lint_rules.py --strict
 

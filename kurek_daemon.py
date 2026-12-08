@@ -791,7 +791,7 @@ class KurekEngine:
                             self.tts.stop()  # the owner's prompt or click came in meanwhile: it wins at once
                         else:
                             done = self._wait_speech(lambda: getattr(self.tts, "is_playing", False),
-                                                     lambda: self._speaker_epoch != epoch or self.is_recording)
+                                                     lambda: self._speaker_epoch != epoch or self.is_recording)  # noqa: B023 (_wait_speech runs it inside this iteration)
                             if not done and self._speaker_epoch == epoch:
                                 self.tts.stop()  # the owner started recording (his voice wins), or speech was stuck
                         if self.state == KurekState.SPEAKING:

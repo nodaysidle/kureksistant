@@ -8,12 +8,16 @@ target-version = "py310"
 extend-exclude = ["dist", "android", ".trail", ".claude"]
 
 [tool.ruff.lint]
-# Enforced in CI (`ruff check .`) — keep local and CI identical.
-#   E9/F63/F7: syntax and invalid statements · F82: undefined names
-#   B006/B008: mutable / call-expression argument defaults
-# Ratchet target (NOT enforced yet): F401 unused imports, then E, W, F, I, B, UP, SIM.
-select = ["E9", "F63", "F7", "F82", "F401", "B006", "B008"]
-ignore = []
+# Enforced in CI (`ruff check .`), keep local and CI identical.
+#   E9: syntax errors · F: pyflakes (undefined names, unused imports/locals, bad f-strings)
+#   B: bugbear (mutable defaults, raise-without-from, closures over loop variables, ...)
+# B905 (zip without strict=) is ignored: the one hit is a parallel-array zip in core/camera_watcher.py.
+# Blind excepts (BLE001, S110, S112) and `global` (PLW0603) are not selected here: they are counted
+# per file by scripts/ruff_ratchet.py against scripts/ruff_baseline.json, so only NEW ones fail.
+# Considered and rejected: E/W (line length noise), I, UP, SIM (style), PLW1510, S603/S607 (a tool
+# that runs commands).
+select = ["E9", "F", "B"]
+ignore = ["B905"]
 
 [tool.ruff.format]
 quote-style = "double"

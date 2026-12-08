@@ -10,15 +10,30 @@ repos:
       - id: check-toml
       - id: check-added-large-files
 
+  # Same ruff as CI and requirements-dev.txt, same rule set (pyproject.toml), no --fix,
+  # and no formatter hook: the tree is not formatted with ruff (it would rewrite most files).
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.5.0
+    rev: v0.16.10
     hooks:
       - id: ruff
-        args: [--fix]
-      - id: ruff-format
 
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.10.0
+  # Repo-specific checks. They run the repo's own scripts with the project venv, so the hooks
+  # need no extra environment. Each fails only on NEW findings (see the baseline files).
+  - repo: local
     hooks:
-      - id: mypy
-        additional_dependencies: []
+      - id: lint-rules
+        name: repo rules (scripts/lint_rules.py)
+        entry: .venv/bin/python scripts/lint_rules.py
+        language: system
+        types: [python]
+      - id: ruff-ratchet
+        name: ruff ratchet (scripts/ruff_ratchet.py)
+        entry: .venv/bin/python scripts/ruff_ratchet.py
+        language: system
+        types: [python]
+      - id: mypy-ratchet
+        name: mypy ratchet (scripts/mypy_ratchet.py, slow; manual stage)
+        entry: .venv/bin/python scripts/mypy_ratchet.py
+        language: system
+        pass_filenames: false
+        stages: [manual]
