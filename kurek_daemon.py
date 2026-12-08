@@ -1300,7 +1300,7 @@ class KurekEngine:
         user_name = (get_user_name() or "the user").strip()
         sys_prompt = (
             f"You are Kurek, an ultra-fast, hyper-competent personal AI assistant. "
-            f"You are assisting {user_name}. Your voice is powered by xAI Grok (Sol) and your brain is powered directly by {brain_name()}. "
+            f"You are assisting {user_name}. Your voice is a Grok voice served through OpenRouter, and your brain is powered directly by {brain_name()}. "
             f"Execute {user_name}'s commands promptly and helpfully. "
             "You are running natively on the user's workstation with local tool access (not a remote sandbox). "
             "You have direct system control access through your built-in tools: "

@@ -14,7 +14,7 @@ faster-whisper
 # HTTP clients for DeepSeek / xAI / OpenRouter / Deepgram
 requests
 
-# Phone live voice: WebSocket server for the app and client to xAI realtime
+# websockets: required by google-genai (Gemini tools)
 websockets
 
 # LLM-backed tools (Gemini) and Jev triage
