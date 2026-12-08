@@ -400,7 +400,7 @@ def test_foreground_car_not_swallowed_by_parked_stationary_box(tmp_path: Path):
         assert emit_mock.call_count == 1
 
 
-def test_entry_direction_left_to_right_filters_backing_out(tmp_path: Path):
+def test_entry_direction_left_to_right_rejects_stationary_and_backing_out(tmp_path: Path):
     cfg = CameraConfig(
         enabled=True,
         name="Okno Vhod",
@@ -409,8 +409,9 @@ def test_entry_direction_left_to_right_filters_backing_out(tmp_path: Path):
         confirm_frames=2,
         motion_threshold=8.0,
         entry_direction="left_to_right",
-        min_move_x=0.015,
+        min_move_x=0.025,
         entry_x_max=0.45,
+        allow_stationary_entry=False,
         startup_baseline_frames=0,
         speak_on_pc=False,
     )
@@ -421,35 +422,209 @@ def test_entry_direction_left_to_right_filters_backing_out(tmp_path: Path):
     with patch.object(watcher, "_emit_local_alert") as emit_mock:
         assert watcher.process_detections([], empty_jpeg, now=1000.0) is None
 
-        # Backing out right -> left (dx = -0.15) -> suppressed
+        # Stationary car with x1=0.25 <= entry_x_max and dx=0.0 -> REJECTED when allow_stationary_entry=False
         assert watcher.process_detections(
-            [{"label": "car", "confidence": 0.8, "full_bbox": [0.35, 0.25, 0.65, 0.68]}],
+            [{"label": "car", "confidence": 0.8, "full_bbox": [0.25, 0.22, 0.70, 0.75]}],
             car_jpeg,
             now=1002.0,
         ) is None
         assert watcher.process_detections(
-            [{"label": "car", "confidence": 0.8, "full_bbox": [0.20, 0.25, 0.50, 0.68]}],
+            [{"label": "car", "confidence": 0.8, "full_bbox": [0.25, 0.22, 0.70, 0.75]}],
             car_jpeg,
             now=1004.0,
         ) is None
         assert emit_mock.call_count == 0
 
         # Refresh empty courtyard
-        assert watcher.process_detections([], empty_jpeg, now=1010.0) is None
+        assert watcher.process_detections([], empty_jpeg, now=1006.0) is None
 
-        # Entering left -> right (dx = +0.12) -> triggers!
+        # Backing out right -> left (dx = -0.15) -> suppressed
+        assert watcher.process_detections(
+            [{"label": "car", "confidence": 0.8, "full_bbox": [0.35, 0.25, 0.65, 0.68]}],
+            car_jpeg,
+            now=1008.0,
+        ) is None
+        assert watcher.process_detections(
+            [{"label": "car", "confidence": 0.8, "full_bbox": [0.20, 0.25, 0.50, 0.68]}],
+            car_jpeg,
+            now=1010.0,
+        ) is None
+        assert emit_mock.call_count == 0
+
+        # Refresh empty courtyard
+        assert watcher.process_detections([], empty_jpeg, now=1012.0) is None
+
+        # Entering left -> right (dx = +0.12 >= 0.025) -> triggers!
         assert watcher.process_detections(
             [{"label": "car", "confidence": 0.8, "full_bbox": [0.16, 0.22, 0.56, 0.70]}],
             car_jpeg,
-            now=1012.0,
+            now=1014.0,
         ) is None
         alert = watcher.process_detections(
             [{"label": "car", "confidence": 0.8, "full_bbox": [0.28, 0.22, 0.68, 0.70]}],
             car_jpeg,
-            now=1014.0,
+            now=1016.0,
         )
         assert alert is not None
         assert emit_mock.call_count == 1
+
+
+def test_interframe_motion_rejects_cat_reveal_static_car_and_accepts_moving(tmp_path: Path):
+    cfg = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confidence=0.55,
+        confirm_frames=2,
+        motion_threshold=8.0,
+        interframe_motion_threshold=4.0,
+        entry_direction="any",
+        startup_baseline_frames=0,
+        speak_on_pc=False,
+    )
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    # Frame 0: cat covers the frame (bright white), reference blends to cat
+    cat_jpeg = _make_jpeg(color=(240, 240, 240))
+    # Frame 1 & 2: cat walks away revealing a static parked car (identical pixels on both frames)
+    parked_jpeg = _make_jpeg(
+        color=(40, 50, 60),
+        rect=(0.24, 0.20, 0.70, 0.78),
+        rect_color=(130, 130, 130),
+    )
+    parked_hit = [{"label": "car", "confidence": 0.80, "full_bbox": [0.24, 0.20, 0.70, 0.78]}]
+
+    with patch.object(watcher, "_emit_local_alert") as emit_mock:
+        assert watcher.process_detections([], cat_jpeg, now=1000.0) is None
+        # Frame 1: big diff vs cat reference, hit_streak=1
+        assert watcher.process_detections(parked_hit, parked_jpeg, now=1001.5) is None
+        # Frame 2: parked car is static (cur == prev, interframe diff == 0 < 4.0) -> REJECTED!
+        assert watcher.process_detections(parked_hit, parked_jpeg, now=1003.0) is None
+        assert emit_mock.call_count == 0
+
+        # Now a genuinely moving car changes pixels between frame 1 and frame 2 -> ACCEPTED!
+        empty_jpeg = _make_jpeg(color=(40, 50, 60))
+        assert watcher.process_detections([], empty_jpeg, now=1010.0) is None
+        car_f1 = _make_jpeg(
+            color=(40, 50, 60),
+            rect=(0.15, 0.22, 0.50, 0.72),
+            rect_color=(220, 220, 220),
+        )
+        car_f2 = _make_jpeg(
+            color=(40, 50, 60),
+            rect=(0.30, 0.22, 0.68, 0.72),
+            rect_color=(220, 220, 220),
+        )
+        assert watcher.process_detections(
+            [{"label": "car", "confidence": 0.82, "full_bbox": [0.15, 0.22, 0.50, 0.72]}],
+            car_f1,
+            now=1011.5,
+        ) is None
+        alert = watcher.process_detections(
+            [{"label": "car", "confidence": 0.84, "full_bbox": [0.30, 0.22, 0.68, 0.72]}],
+            car_f2,
+            now=1013.0,
+        )
+        assert alert is not None
+        assert emit_mock.call_count == 1
+
+
+def test_stationary_boxes_persist_across_restart_and_drop_expired(tmp_path: Path):
+    import time as _time
+
+    snap_path = tmp_path / "snap.jpg"
+    cfg = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confidence=0.55,
+        confirm_frames=2,
+        stationary_ttl_seconds=3600.0,
+        motion_threshold=0.0,
+        startup_baseline_frames=1,
+        speak_on_pc=False,
+    )
+    now_ts = _time.time()
+    parked_box = [0.24, 0.20, 0.70, 0.78]
+    parked_hit = [{"label": "car", "confidence": 0.82, "full_bbox": parked_box}]
+
+    w1 = CameraWatcher(config=cfg, snapshot_path=snap_path)
+    with patch.object(w1, "_emit_local_alert"):
+        assert w1.process_detections(parked_hit, now=now_ts) is None
+    assert (tmp_path / "camera_state.json").exists()
+
+    # Simulated restart with startup_baseline_frames=0: loaded stationary box suppresses re-alert!
+    cfg_restarted = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confidence=0.55,
+        confirm_frames=2,
+        stationary_ttl_seconds=3600.0,
+        motion_threshold=0.0,
+        startup_baseline_frames=0,
+        speak_on_pc=False,
+    )
+    w2 = CameraWatcher(config=cfg_restarted, snapshot_path=snap_path)
+    assert w2.status()["stationary_count"] == 1
+    with patch.object(w2, "_emit_local_alert") as emit_mock:
+        assert w2.process_detections(parked_hit, now=now_ts + 5.0) is None
+        assert w2.process_detections(parked_hit, now=now_ts + 7.0) is None
+        assert emit_mock.call_count == 0
+
+    # Expired state file entries are dropped on load
+    (tmp_path / "camera_state.json").write_text(
+        json.dumps(
+            {
+                "saved_at": now_ts - 9999.0,
+                "stationary_boxes": [
+                    {"full_bbox": parked_box, "last_seen_ts": now_ts - 9999.0}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    w3 = CameraWatcher(config=cfg_restarted, snapshot_path=snap_path)
+    assert w3.status()["stationary_count"] == 0
+
+
+def test_cat_occlusion_pauses_stationary_pruning(tmp_path: Path):
+    cfg = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confidence=0.55,
+        confirm_frames=2,
+        clear_frames=3,
+        stationary_clear_seconds=60.0,
+        stationary_ttl_seconds=3600.0,
+        motion_threshold=0.0,
+        startup_baseline_frames=1,
+        speak_on_pc=False,
+    )
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    parked_box = [0.24, 0.20, 0.70, 0.78]
+    parked_hit = [{"label": "car", "confidence": 0.82, "full_bbox": parked_box}]
+
+    with patch.object(watcher, "_emit_local_alert") as emit_mock:
+        assert watcher.process_detections(parked_hit, now=1000.0) is None
+        assert watcher.status()["stationary_count"] == 1
+
+        # Cat sits on windowsill for 5 minutes (> 60s stationary_clear_seconds, > 3 clear_frames)
+        for i in range(10):
+            assert watcher.process_detections([], now=1030.0 + i * 30.0, occluded=True) is None
+
+        # Parked car is STILL remembered and does NOT re-trigger when cat leaves!
+        assert watcher.status()["stationary_count"] == 1
+        assert watcher.process_detections(parked_hit, now=1350.0, occluded=False) is None
+        assert watcher.process_detections(parked_hit, now=1352.0, occluded=False) is None
+        assert emit_mock.call_count == 0
+
+        # End-to-end: large foreground cat (COCO 15, full_area >= 0.04) sets occluded=True
+        jpeg = _make_jpeg(size=(640, 360))
+        cat_sess = _FakeSession([(15, 0.78, (120.0, 340.0, 180.0, 360.0))])
+        hits, occluded = watcher._detect_frame_with_occluders(jpeg, session=cat_sess)
+        assert hits == []
+        assert occluded is True
 
 
 def test_vision_verify_gate(tmp_path: Path):
@@ -521,8 +696,10 @@ def test_load_camera_config_and_tool_actions(tmp_path: Path):
                 "exclude_zones": [[0.37, 0.19, 0.73, 0.57]],
                 "startup_baseline_frames": 2,
                 "entry_direction": "left_to_right",
-                "min_move_x": 0.02,
+                "min_move_x": 0.025,
                 "entry_x_max": 0.42,
+                "allow_stationary_entry": False,
+                "interframe_motion_threshold": 4.0,
                 "vision_verify": True,
             }
         ),
@@ -538,8 +715,10 @@ def test_load_camera_config_and_tool_actions(tmp_path: Path):
     assert cfg.exclude_zones == [(0.37, 0.19, 0.73, 0.57)]
     assert cfg.startup_baseline_frames == 2
     assert cfg.entry_direction == "left_to_right"
-    assert cfg.min_move_x == 0.02
+    assert cfg.min_move_x == 0.025
     assert cfg.entry_x_max == 0.42
+    assert cfg.allow_stationary_entry is False
+    assert cfg.interframe_motion_threshold == 4.0
     assert cfg.vision_verify is True
     assert TOOL["name"] == "camera_watch"
 
@@ -551,3 +730,107 @@ def test_load_camera_config_and_tool_actions(tmp_path: Path):
         assert "Okno Vhod" in out_status
         out_unmute = camera_watch({"action": "unmute"})
         assert "Unmuted" in out_unmute
+
+
+def test_active_window_slovenia_boundaries_and_dst():
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from core.camera_watcher import is_within_active_window, seconds_until_active_window
+
+    lj = ZoneInfo("Europe/Ljubljana")
+    cfg = CameraConfig(
+        enabled=True,
+        rtsp_url="rtsp://x/1",
+        active_start="08:00",
+        active_end="17:00",
+        active_timezone="Europe/Ljubljana",
+    )
+
+    # Exact local boundary checks in CET (winter)
+    assert not is_within_active_window(cfg, datetime(2026, 12, 6, 7, 59, 59, tzinfo=lj))
+    assert is_within_active_window(cfg, datetime(2026, 12, 6, 8, 0, 0, tzinfo=lj))
+    assert is_within_active_window(cfg, datetime(2026, 12, 6, 16, 59, 59, tzinfo=lj))
+    assert not is_within_active_window(cfg, datetime(2026, 12, 6, 17, 0, 0, tzinfo=lj))
+    assert not is_within_active_window(cfg, datetime(2026, 12, 6, 0, 10, 0, tzinfo=lj))
+
+    # UTC -> Europe/Ljubljana DST handling: CET (UTC+1) vs CEST (UTC+2)
+    assert not is_within_active_window(cfg, datetime(2026, 1, 15, 6, 59, 59, tzinfo=timezone.utc))
+    assert is_within_active_window(cfg, datetime(2026, 1, 15, 7, 0, 0, tzinfo=timezone.utc))
+    assert not is_within_active_window(cfg, datetime(2026, 1, 15, 16, 0, 0, tzinfo=timezone.utc))
+
+    assert not is_within_active_window(cfg, datetime(2026, 7, 15, 5, 59, 59, tzinfo=timezone.utc))
+    assert is_within_active_window(cfg, datetime(2026, 7, 15, 6, 0, 0, tzinfo=timezone.utc))
+    assert is_within_active_window(cfg, datetime(2026, 7, 15, 14, 59, 59, tzinfo=timezone.utc))
+    assert not is_within_active_window(cfg, datetime(2026, 7, 15, 15, 0, 0, tzinfo=timezone.utc))
+
+    # Sleep calculation caps at max_sleep and wakes precisely near 08:00
+    assert seconds_until_active_window(cfg, datetime(2026, 12, 6, 0, 10, 0, tzinfo=lj), max_sleep=30.0) == 30.0
+    near_open = seconds_until_active_window(cfg, datetime(2026, 12, 6, 7, 59, 50, tzinfo=lj), max_sleep=30.0)
+    assert 9.5 <= near_open <= 10.5
+    assert seconds_until_active_window(cfg, datetime(2026, 12, 6, 12, 0, 0, tzinfo=lj)) == 0.0
+
+
+def test_active_window_wraparound_and_unset():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from core.camera_watcher import is_within_active_window
+
+    lj = ZoneInfo("Europe/Ljubljana")
+    night_cfg = CameraConfig(
+        enabled=True,
+        rtsp_url="rtsp://x/1",
+        active_start="22:00",
+        active_end="06:00",
+        active_timezone="Europe/Ljubljana",
+    )
+    assert not is_within_active_window(night_cfg, datetime(2026, 12, 6, 21, 59, 59, tzinfo=lj))
+    assert is_within_active_window(night_cfg, datetime(2026, 12, 6, 22, 0, 0, tzinfo=lj))
+    assert is_within_active_window(night_cfg, datetime(2026, 12, 6, 2, 30, 0, tzinfo=lj))
+    assert is_within_active_window(night_cfg, datetime(2026, 12, 6, 5, 59, 59, tzinfo=lj))
+    assert not is_within_active_window(night_cfg, datetime(2026, 12, 6, 6, 0, 0, tzinfo=lj))
+
+    always_cfg = CameraConfig(enabled=True, rtsp_url="rtsp://x/1")
+    assert is_within_active_window(always_cfg, datetime(2026, 12, 6, 3, 0, 0, tzinfo=lj))
+
+
+def test_run_loop_sleeps_outside_window_and_releases_session(tmp_path: Path):
+    cfg_file = tmp_path / "camera.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "name": "Okno Vhod",
+                "rtsp_url": "rtsp://x/1",
+                "active_start": "08:00",
+                "active_end": "17:00",
+                "active_timezone": "Europe/Ljubljana",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_camera_config(cfg_file)
+    assert cfg is not None
+    assert cfg.active_start == "08:00"
+    assert cfg.active_end == "17:00"
+    assert cfg.active_timezone == "Europe/Ljubljana"
+
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    watcher._session = object()  # simulate previously loaded ONNX session
+
+    def stop_on_wait(_timeout=None):
+        watcher._stop_event.set()
+        return True
+
+    with (
+        patch("core.camera_watcher.is_within_active_window", return_value=False),
+        patch.object(watcher, "_ensure_session") as ensure_mock,
+        patch("core.camera_watcher.capture_rtsp_frame") as capture_mock,
+        patch.object(watcher._stop_event, "wait", side_effect=stop_on_wait),
+    ):
+        watcher._run_loop()
+
+    assert ensure_mock.call_count == 0
+    assert capture_mock.call_count == 0
+    assert watcher._session is None

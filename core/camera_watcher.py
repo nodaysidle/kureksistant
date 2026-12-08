@@ -25,9 +25,10 @@ import time
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 from PIL import Image
@@ -37,6 +38,11 @@ VEHICLE_CLASSES: dict[int, str] = {
     3: "motorcycle",
     5: "bus",
     7: "truck",
+}
+
+OCCLUDER_CLASSES: dict[int, str] = {
+    0: "person",
+    15: "cat",
 }
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "kurek" / "camera.json"
@@ -72,13 +78,102 @@ class CameraConfig:
     stationary_clear_seconds: float = 120.0
     stationary_ttl_seconds: float = 1800.0
     motion_threshold: float = 8.0
+    interframe_motion_threshold: float = 0.0
     startup_baseline_frames: int = 0
     entry_direction: str = "any"
     min_move_x: float = 0.015
     entry_x_max: float = 0.45
+    allow_stationary_entry: bool = False
     vision_verify: bool = False
     speak_on_pc: bool = True
     model_path: str = str(DEFAULT_MODEL_PATH)
+    active_start: str | None = None
+    active_end: str | None = None
+    active_timezone: str = "Europe/Ljubljana"
+
+
+def _parse_hhmm(raw: str | None) -> tuple[int, int, int] | None:
+    """Parse 'HH:MM' or 'HH:MM:SS' into (hour, minute, second), or None if unset/invalid."""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    parts = s.split(":")
+    if len(parts) not in (2, 3):
+        return None
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+        second = int(parts[2]) if len(parts) == 3 else 0
+    except ValueError:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+        return None
+    return (hour, minute, second)
+
+
+def _resolve_timezone(tz_name: str | None) -> ZoneInfo:
+    name = (tz_name or "").strip() or "Europe/Ljubljana"
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("Europe/Ljubljana")
+
+
+def _to_local_dt(tz: ZoneInfo, now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(tz)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=tz)
+    return now.astimezone(tz)
+
+
+def is_within_active_window(cfg: CameraConfig | None, now: datetime | None = None) -> bool:
+    """True when `now` falls in [active_start, active_end) in `cfg.active_timezone`.
+
+    Supports both daytime ranges (e.g. 08:00-17:00) and overnight wrap-around
+    ranges (e.g. 22:00-06:00). When either bound is unset/invalid, returns True.
+    """
+    if cfg is None:
+        return True
+    start_hms = _parse_hhmm(cfg.active_start)
+    end_hms = _parse_hhmm(cfg.active_end)
+    if start_hms is None or end_hms is None:
+        return True
+    start_sec = start_hms[0] * 3600 + start_hms[1] * 60 + start_hms[2]
+    end_sec = end_hms[0] * 3600 + end_hms[1] * 60 + end_hms[2]
+    if start_sec == end_sec:
+        return True
+    tz = _resolve_timezone(cfg.active_timezone)
+    local_dt = _to_local_dt(tz, now)
+    cur_sec = local_dt.hour * 3600 + local_dt.minute * 60 + local_dt.second
+    if start_sec < end_sec:
+        return start_sec <= cur_sec < end_sec
+    return cur_sec >= start_sec or cur_sec < end_sec
+
+
+def seconds_until_active_window(
+    cfg: CameraConfig | None,
+    now: datetime | None = None,
+    max_sleep: float = 30.0,
+) -> float:
+    """Seconds to sleep before re-checking/entering the active window, capped at `max_sleep`."""
+    if cfg is None or is_within_active_window(cfg, now):
+        return 0.0
+    start_hms = _parse_hhmm(cfg.active_start)
+    if start_hms is None:
+        return 0.0
+    tz = _resolve_timezone(cfg.active_timezone)
+    local_dt = _to_local_dt(tz, now)
+    target_time = dtime(start_hms[0], start_hms[1], start_hms[2])
+    candidate = datetime.combine(local_dt.date(), target_time, tzinfo=tz)
+    if candidate.timestamp() <= local_dt.timestamp():
+        candidate = datetime.combine(
+            local_dt.date() + timedelta(days=1), target_time, tzinfo=tz
+        )
+    delta = candidate.timestamp() - local_dt.timestamp()
+    return min(max_sleep, max(0.5, delta))
 
 
 def get_camera_config_path() -> Path:
@@ -149,15 +244,30 @@ def load_camera_config(path: Path | None = None) -> CameraConfig | None:
             0.0, float(raw.get("stationary_ttl_seconds", 1800.0))
         ),
         motion_threshold=max(0.0, float(raw.get("motion_threshold", 8.0))),
+        interframe_motion_threshold=max(
+            0.0, float(raw.get("interframe_motion_threshold", 0.0))
+        ),
         startup_baseline_frames=max(0, int(raw.get("startup_baseline_frames", 0))),
         entry_direction=entry_dir,
         min_move_x=max(0.0, float(raw.get("min_move_x", 0.015))),
         entry_x_max=max(0.0, min(1.0, float(raw.get("entry_x_max", 0.45)))),
+        allow_stationary_entry=bool(raw.get("allow_stationary_entry", False)),
         vision_verify=bool(raw.get("vision_verify", False)),
         speak_on_pc=bool(raw.get("speak_on_pc", True)),
         model_path=str(
             Path(str(raw.get("model_path", DEFAULT_MODEL_PATH))).expanduser()
         ),
+        active_start=(
+            str(raw["active_start"]).strip()
+            if raw.get("active_start") not in (None, "")
+            else None
+        ),
+        active_end=(
+            str(raw["active_end"]).strip()
+            if raw.get("active_end") not in (None, "")
+            else None
+        ),
+        active_timezone=str(raw.get("active_timezone") or "Europe/Ljubljana").strip(),
     )
 
 
@@ -302,6 +412,7 @@ def _entry_direction_ok(
     direction: str,
     min_move_x: float,
     entry_x_max: float,
+    allow_stationary_entry: bool = False,
 ) -> bool:
     if direction == "any" or first is None or last is None:
         return True
@@ -309,17 +420,17 @@ def _entry_direction_ok(
     last_cx = (last[0] + last[2]) * 0.5
     dx = last_cx - first_cx
     if direction == "left_to_right":
-        if dx <= -min_move_x:
-            return False
         if dx >= min_move_x:
             return True
-        return first[0] <= entry_x_max
+        if allow_stationary_entry and dx > -min_move_x:
+            return first[0] <= entry_x_max
+        return False
     if direction == "right_to_left":
-        if dx >= min_move_x:
-            return False
         if dx <= -min_move_x:
             return True
-        return first[2] >= (1.0 - entry_x_max)
+        if allow_stationary_entry and dx < min_move_x:
+            return first[2] >= (1.0 - entry_x_max)
+        return False
     return True
 
 
@@ -408,7 +519,7 @@ def _bbox_motion_diff(
     return float(np.mean(np.abs(patch_cur - patch_ref)))
 
 
-def detect_vehicles(
+def _detect_with_occluders(
     jpeg_bytes: bytes,
     session: Any,
     roi: BBox | None = None,
@@ -422,8 +533,8 @@ def detect_vehicles(
     max_aspect_ratio: float = 3.5,
     min_bottom_y: float = 0.0,
     exclude_zones: Sequence[BBox] | None = None,
-) -> list[dict[str, Any]]:
-    """Runs YOLOv8n ONNX on a JPEG frame and returns NMS-deduped, geometry-filtered vehicle hits."""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Runs YOLOv8n ONNX and returns (vehicle_hits, has_large_foreground_occluder)."""
     with Image.open(io.BytesIO(jpeg_bytes)) as raw_img:
         img = raw_img.convert("RGB")
         full_w, full_h = img.size
@@ -445,6 +556,7 @@ def detect_vehicles(
 
     vehicle_candidates: list[dict[str, Any]] = []
     non_vehicle_boxes: list[tuple[BBox, float]] = []
+    occluded = False
 
     for box, cid, cf in zip(raw_boxes, raw_cids, raw_confs):
         cx, cy, bw, bh = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
@@ -464,14 +576,17 @@ def detect_vehicles(
             (crop_left + rx2) / full_w,
             (crop_top + ry2) / full_h,
         )
+        full_area = _box_area(full_bbox)
         score = float(cf)
-        label = VEHICLE_CLASSES.get(int(cid))
+        cid_int = int(cid)
+        label = VEHICLE_CLASSES.get(cid_int)
         if label is None:
             non_vehicle_boxes.append((full_bbox, score))
+            if cid_int in OCCLUDER_CLASSES and full_area >= 0.04 and score >= 0.35:
+                occluded = True
             continue
 
         area = (box_w / crop_w) * (box_h / crop_h)
-        full_area = _box_area(full_bbox)
         aspect = box_w / box_h
         if area < min_box_area or area > max_box_area:
             continue
@@ -505,7 +620,7 @@ def detect_vehicles(
         )
 
     if not vehicle_candidates:
-        return []
+        return [], occluded
 
     # Suppress vehicle candidates heavily overlapped by a higher-confidence non-vehicle box (e.g. cat/person)
     if non_vehicle_boxes:
@@ -522,7 +637,7 @@ def detect_vehicles(
         vehicle_candidates = filtered
 
     if not vehicle_candidates:
-        return []
+        return [], occluded
 
     kept_idx = _nms_indices(
         [c["_full_bbox"] for c in vehicle_candidates],
@@ -544,7 +659,40 @@ def detect_vehicles(
                 "aspect": c["aspect"],
             }
         )
-    return results
+    return results, occluded
+
+
+def detect_vehicles(
+    jpeg_bytes: bytes,
+    session: Any,
+    roi: BBox | None = None,
+    conf_thresh: float = 0.45,
+    *,
+    nms_iou: float = 0.45,
+    min_box_area: float = 0.04,
+    max_box_area: float = 0.90,
+    min_full_area: float = 0.0,
+    min_aspect_ratio: float = 0.45,
+    max_aspect_ratio: float = 3.5,
+    min_bottom_y: float = 0.0,
+    exclude_zones: Sequence[BBox] | None = None,
+) -> list[dict[str, Any]]:
+    """Runs YOLOv8n ONNX on a JPEG frame and returns NMS-deduped, geometry-filtered vehicle hits."""
+    hits, _ = _detect_with_occluders(
+        jpeg_bytes,
+        session,
+        roi=roi,
+        conf_thresh=conf_thresh,
+        nms_iou=nms_iou,
+        min_box_area=min_box_area,
+        max_box_area=max_box_area,
+        min_full_area=min_full_area,
+        min_aspect_ratio=min_aspect_ratio,
+        max_aspect_ratio=max_aspect_ratio,
+        min_bottom_y=min_bottom_y,
+        exclude_zones=exclude_zones,
+    )
+    return hits
 
 
 @dataclass
@@ -565,6 +713,7 @@ class _ArrivalState:
     frames_seen: int = 0
     stationary_boxes: list[_StationaryBox] = field(default_factory=list)
     reference_gray: np.ndarray | None = None
+    prev_gray: np.ndarray | None = None
     streak_first_bbox: BBox | None = None
     streak_last_bbox: BBox | None = None
 
@@ -581,6 +730,7 @@ class CameraWatcher:
         self.config = config or load_camera_config()
         self.snapshot_path = snapshot_path or DEFAULT_SNAPSHOT_PATH
         self.doorcam_dir = doorcam_dir or DEFAULT_DOORCAM_DIR
+        self._state_path = self.snapshot_path.with_name("camera_state.json")
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -589,7 +739,59 @@ class CameraWatcher:
         self._last_frame_ts: float = 0.0
         self._last_error: str = ""
         self._latest_jpeg: bytes | None = None
+        self._last_state_save_ts: float = 0.0
         self._state = _ArrivalState()
+        self._load_stationary_state()
+
+    def _load_stationary_state(self, now: float | None = None) -> None:
+        if not self._state_path.exists():
+            return
+        try:
+            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(raw, dict):
+            return
+        items = raw.get("stationary_boxes")
+        if not isinstance(items, list):
+            return
+        ts = time.time() if now is None else now
+        ttl = self.config.stationary_ttl_seconds if self.config else 1800.0
+        loaded: list[_StationaryBox] = []
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            bbox = _parse_bbox(entry.get("full_bbox"))
+            if bbox is None:
+                continue
+            try:
+                last_seen = float(entry.get("last_seen_ts", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if ttl > 0.0 and (ts - last_seen) >= ttl:
+                continue
+            loaded.append(_StationaryBox(full_bbox=bbox, last_seen_ts=last_seen, clear_frames=0))
+        self._state.stationary_boxes = loaded
+
+    def _save_stationary_state(self, boxes: Sequence[_StationaryBox], ts: float) -> None:
+        try:
+            self._state_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "saved_at": ts,
+                "stationary_boxes": [
+                    {
+                        "full_bbox": [round(v, 4) for v in b.full_bbox],
+                        "last_seen_ts": b.last_seen_ts,
+                    }
+                    for b in boxes
+                ],
+            }
+            tmp = self._state_path.with_suffix(".tmp.json")
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            tmp.replace(self._state_path)
+            self._last_state_save_ts = ts
+        except Exception as exc:
+            print(f"[CameraWatcher] State save error: {exc}", flush=True)
 
     def _ensure_session(self) -> Any:
         if self._session is not None:
@@ -602,8 +804,13 @@ class CameraWatcher:
             return None
         import onnxruntime as ort
 
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 2
+        opts.inter_op_num_threads = 1
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
         self._session = ort.InferenceSession(
-            str(model_file), providers=["CPUExecutionProvider"]
+            str(model_file), sess_options=opts, providers=["CPUExecutionProvider"]
         )
         return self._session
 
@@ -620,9 +827,14 @@ class CameraWatcher:
                 target=self._run_loop, name="kurek-camera-watcher", daemon=True
             )
             self._thread.start()
+            schedule_note = (
+                f", schedule={self.config.active_start}-{self.config.active_end} {self.config.active_timezone}"
+                if self.config.active_start and self.config.active_end
+                else ""
+            )
             print(
                 f"[CameraWatcher] Started watching '{self.config.name}' "
-                f"(poll={self.config.poll_seconds}s, conf={self.config.confidence})",
+                f"(poll={self.config.poll_seconds}s, conf={self.config.confidence}{schedule_note})",
                 flush=True,
             )
             return True
@@ -661,6 +873,12 @@ class CameraWatcher:
             return {
                 "configured": self.config is not None and bool(self.config.rtsp_url),
                 "running": self.is_running(),
+                "in_active_window": is_within_active_window(self.config),
+                "active_window": (
+                    f"{self.config.active_start}-{self.config.active_end} {self.config.active_timezone}"
+                    if self.config and self.config.active_start and self.config.active_end
+                    else None
+                ),
                 "camera": self.config.name if self.config else "",
                 "muted": muted_rem > 0,
                 "muted_seconds_remaining": muted_rem,
@@ -714,16 +932,17 @@ class CameraWatcher:
         self._emit_local_alert(alert, jpeg_bytes, speak_override=speak)
         return alert
 
-    def detect_frame(self, jpeg_bytes: bytes, session: Any | None = None) -> list[dict[str, Any]]:
-        """Runs detect_vehicles with this watcher's full CameraConfig filters and hysteresis floor."""
+    def _detect_frame_with_occluders(
+        self, jpeg_bytes: bytes, session: Any | None = None
+    ) -> tuple[list[dict[str, Any]], bool]:
         cfg = self.config
         if cfg is None:
-            return []
+            return [], False
         sess = session if session is not None else self._ensure_session()
         if sess is None:
-            return []
+            return [], False
         floor_conf = min(cfg.confidence, cfg.clear_confidence)
-        return detect_vehicles(
+        return _detect_with_occluders(
             jpeg_bytes,
             sess,
             roi=cfg.roi,
@@ -738,6 +957,11 @@ class CameraWatcher:
             exclude_zones=cfg.exclude_zones,
         )
 
+    def detect_frame(self, jpeg_bytes: bytes, session: Any | None = None) -> list[dict[str, Any]]:
+        """Runs detect_vehicles with this watcher's full CameraConfig filters and hysteresis floor."""
+        hits, _ = self._detect_frame_with_occluders(jpeg_bytes, session=session)
+        return hits
+
     def process_frame(
         self,
         jpeg_bytes: bytes,
@@ -745,8 +969,8 @@ class CameraWatcher:
         now: float | None = None,
     ) -> dict[str, Any] | None:
         """End-to-end single-frame detection + arrival state machine."""
-        hits = self.detect_frame(jpeg_bytes, session=session)
-        return self.process_detections(hits, jpeg_bytes=jpeg_bytes, now=now)
+        hits, occluded = self._detect_frame_with_occluders(jpeg_bytes, session=session)
+        return self.process_detections(hits, jpeg_bytes=jpeg_bytes, now=now, occluded=occluded)
 
     def _update_reference_gray(
         self, st: _ArrivalState, gray: np.ndarray | None
@@ -763,6 +987,8 @@ class CameraWatcher:
         detections: list[dict[str, Any]],
         jpeg_bytes: bytes | None = None,
         now: float | None = None,
+        *,
+        occluded: bool = False,
     ) -> dict[str, Any] | None:
         """Arrival state machine with hysteresis, stationary suppression, and motion gating."""
         cfg = self.config
@@ -770,11 +996,10 @@ class CameraWatcher:
             return None
         ts = time.time() if now is None else now
         alert: dict[str, Any] | None = None
-        cur_gray = (
-            _frame_to_gray_small(jpeg_bytes)
-            if (jpeg_bytes is not None and cfg.motion_threshold > 0.0)
-            else None
+        need_gray = jpeg_bytes is not None and (
+            cfg.motion_threshold > 0.0 or cfg.interframe_motion_threshold > 0.0
         )
+        cur_gray = _frame_to_gray_small(jpeg_bytes) if need_gray and jpeg_bytes is not None else None
 
         clear_floor = min(cfg.confidence, cfg.clear_confidence)
         present_hits = [
@@ -787,13 +1012,16 @@ class CameraWatcher:
         ]
 
         pending_alert_info: tuple[str, Any, BBox | None] | None = None
+        boxes_to_persist: list[_StationaryBox] | None = None
 
         with self._lock:
             st = self._state
             st.frames_seen += 1
+            prev_gray = st.prev_gray
 
             # Startup baseline: seed already-parked vehicles without firing an alert
             if st.frames_seen <= cfg.startup_baseline_frames:
+                added_any = False
                 for _, bbox in spatial_hits:
                     assert bbox is not None
                     matched = False
@@ -807,7 +1035,15 @@ class CameraWatcher:
                         st.stationary_boxes.append(
                             _StationaryBox(full_bbox=bbox, last_seen_ts=ts, clear_frames=0)
                         )
-                self._update_reference_gray(st, cur_gray)
+                        added_any = True
+                if not occluded:
+                    self._update_reference_gray(st, cur_gray)
+                if cur_gray is not None:
+                    st.prev_gray = cur_gray.copy()
+                if added_any:
+                    boxes_to_persist = list(st.stationary_boxes)
+                if boxes_to_persist is not None:
+                    self._save_stationary_state(boxes_to_persist, ts)
                 return None
 
             # Spatial mode when detections include full_bbox (or stationary boxes are tracked)
@@ -837,19 +1073,26 @@ class CameraWatcher:
                                 continue
                         novel_candidates.append((det, bbox))
 
-                # Age unmatched stationary boxes; prune only after both clear_frames and clear_seconds (or TTL)
+                # Age unmatched stationary boxes; pause pruning when a large foreground cat/person occludes
                 kept_stationary: list[_StationaryBox] = []
+                state_changed = False
                 for idx, sbox in enumerate(st.stationary_boxes):
                     if idx not in matched_stationary:
-                        sbox.clear_frames += 1
+                        if occluded:
+                            sbox.last_seen_ts = max(sbox.last_seen_ts, ts)
+                        else:
+                            sbox.clear_frames += 1
                     absent_s = ts - sbox.last_seen_ts
                     expired_ttl = cfg.stationary_ttl_seconds > 0.0 and absent_s >= cfg.stationary_ttl_seconds
                     cleared_away = (
-                        sbox.clear_frames >= cfg.clear_frames
+                        not occluded
+                        and sbox.clear_frames >= cfg.clear_frames
                         and absent_s >= cfg.stationary_clear_seconds
                     )
                     if not expired_ttl and not cleared_away:
                         kept_stationary.append(sbox)
+                    else:
+                        state_changed = True
                 st.stationary_boxes = kept_stationary
 
                 if novel_candidates:
@@ -866,14 +1109,25 @@ class CameraWatcher:
                             cfg.entry_direction,
                             cfg.min_move_x,
                             cfg.entry_x_max,
+                            allow_stationary_entry=cfg.allow_stationary_entry,
                         )
+                        interframe_ok = True
+                        if (
+                            cfg.interframe_motion_threshold > 0.0
+                            and cur_gray is not None
+                            and prev_gray is not None
+                        ):
+                            inter_diff = _bbox_motion_diff(cur_gray, prev_gray, top_bbox)
+                            if inter_diff < cfg.interframe_motion_threshold:
+                                interframe_ok = False
                         st.hit_streak = 0
                         st.streak_first_bbox = None
                         st.streak_last_bbox = None
-                        if dir_ok:
+                        if dir_ok and interframe_ok:
                             st.stationary_boxes.append(
                                 _StationaryBox(full_bbox=top_bbox, last_seen_ts=ts, clear_frames=0)
                             )
+                            state_changed = True
                             muted = ts < self._mute_until
                             cooled = (ts - st.last_alert_ts) >= cfg.cooldown_seconds
                             if not muted and cooled:
@@ -883,7 +1137,8 @@ class CameraWatcher:
                                     top_bbox,
                                 )
                         # Update reference after confirming/rejecting streak
-                        self._update_reference_gray(st, cur_gray)
+                        if not occluded:
+                            self._update_reference_gray(st, cur_gray)
                 else:
                     st.hit_streak = 0
                     st.streak_first_bbox = None
@@ -894,8 +1149,14 @@ class CameraWatcher:
                             st.present = False
                     else:
                         st.clear_streak = 0
-                    # No active novel arrival: keep reference frame fresh
-                    self._update_reference_gray(st, cur_gray)
+                    # No active novel arrival: keep reference frame fresh (unless occluded by cat/person)
+                    if not occluded:
+                        self._update_reference_gray(st, cur_gray)
+
+                if state_changed or (
+                    matched_stationary and (ts - self._last_state_save_ts) >= 30.0
+                ):
+                    boxes_to_persist = list(st.stationary_boxes)
             else:
                 # Legacy mode for minimal detection dicts without full_bbox
                 trigger_hits = [
@@ -923,7 +1184,14 @@ class CameraWatcher:
                     st.clear_streak += 1
                     if st.present and st.clear_streak >= cfg.clear_frames:
                         st.present = False
-                self._update_reference_gray(st, cur_gray)
+                if not occluded:
+                    self._update_reference_gray(st, cur_gray)
+
+            if cur_gray is not None:
+                st.prev_gray = cur_gray.copy()
+
+        if boxes_to_persist is not None:
+            self._save_stationary_state(boxes_to_persist, ts)
 
         if pending_alert_info is not None:
             label, confidence, _ = pending_alert_info
@@ -1010,11 +1278,32 @@ class CameraWatcher:
                 print(f"[CameraWatcher] TTS announce error: {exc}", flush=True)
 
     def _run_loop(self) -> None:
+        was_active: bool | None = None
         while not self._stop_event.is_set():
             cfg = self.config
             if cfg is None or not cfg.rtsp_url:
                 self._stop_event.wait(5.0)
                 continue
+            if not is_within_active_window(cfg):
+                if was_active is not False:
+                    print(
+                        f"[CameraWatcher] Outside active window "
+                        f"({cfg.active_start}-{cfg.active_end} {cfg.active_timezone}); "
+                        f"sleeping until next window.",
+                        flush=True,
+                    )
+                    self._session = None
+                    was_active = False
+                self._stop_event.wait(seconds_until_active_window(cfg, max_sleep=30.0))
+                continue
+            if was_active is False:
+                print(
+                    f"[CameraWatcher] Entered active window "
+                    f"({cfg.active_start}-{cfg.active_end} {cfg.active_timezone}); "
+                    f"resuming watch.",
+                    flush=True,
+                )
+            was_active = True
             t0 = time.monotonic()
             try:
                 sess = self._ensure_session()
@@ -1028,8 +1317,8 @@ class CameraWatcher:
                     continue
                 self._last_frame_ts = time.time()
                 self._last_error = ""
-                hits = self.detect_frame(frame, session=sess)
-                self.process_detections(hits, jpeg_bytes=frame)
+                hits, occluded = self._detect_frame_with_occluders(frame, session=sess)
+                self.process_detections(hits, jpeg_bytes=frame, occluded=occluded)
             except Exception as exc:
                 self._last_error = str(exc)
                 print(f"[CameraWatcher] Loop error: {exc}", flush=True)
