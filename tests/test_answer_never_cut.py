@@ -101,3 +101,67 @@ def test_cancel_during_a_continuation_stops_the_next_one(monkeypatch, tmp_path):
     monkeypatch.setattr(daemon, "stream_deepseek_sentences", fake_stream)
     engine.handle_text_query("tell me everything")
     assert len(calls) == 2
+
+
+def _continuation_breaks(monkeypatch, tmp_path, ending):
+    engine = _engine(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_stream(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            yield from _said("Part one.", "length")
+            return
+        yield {"type": "sentence", "sentence": "Part two.", "full_content": "Part two."}
+        yield from ending()
+
+    monkeypatch.setattr(daemon, "stream_deepseek_sentences", fake_stream)
+    return engine, calls, engine.handle_text_query("tell me everything")
+
+
+def _check_spoken_part_kept(engine, calls, reply):
+    assert len(calls) == 2  # stopped looping after the break
+    assert engine.tts.spoken[:2] == ["Part one.", "Part two."]
+    assert reply.startswith("Part one. Part two.")
+    assert reply.endswith(daemon.TRUNCATED_NOTICES["length"])  # still told it is incomplete
+    assert engine.history[-1]["content"] == "Part one. Part two."  # the record keeps what was heard
+
+
+def test_spoken_continuation_is_kept_when_the_stream_errors(monkeypatch, tmp_path):
+    engine, calls, reply = _continuation_breaks(
+        monkeypatch, tmp_path, lambda: iter([{"type": "error", "error": "boom"}])
+    )
+    _check_spoken_part_kept(engine, calls, reply)
+
+
+def test_spoken_continuation_is_kept_when_the_stream_raises(monkeypatch, tmp_path):
+    def raises():
+        raise RuntimeError("connection reset")
+        yield  # pragma: no cover
+
+    engine, calls, reply = _continuation_breaks(monkeypatch, tmp_path, raises)
+    _check_spoken_part_kept(engine, calls, reply)
+
+
+def test_a_cut_tool_round_followed_by_a_whole_answer_is_not_continued(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, tmp_path, run=lambda _name, _args: "ok")
+    tool_round = [
+        _tool_call_event("file_controller", '{"action": "read", "path": "a.md"}'),
+        {"type": "done", "full_content": "", "truncated": "length"},
+    ]
+    calls = _stream_rounds(monkeypatch, [tool_round, _said("All finished."), _said("Never asked.")])
+    reply = engine.handle_text_query("read a.md")
+    assert len(calls) == 2  # the tool round and the whole answer: no continuation request
+    assert reply == "All finished."
+    assert engine.tts.spoken == ["All finished."]
+
+
+def test_a_cut_empty_round_then_a_whole_summary_is_not_continued(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, tmp_path, run=lambda _name, _args: "ok")
+    tool_round = [_tool_call_event("file_controller", '{"action": "read", "path": "a.md"}')]
+    cut_empty = [{"type": "done", "full_content": "", "truncated": "length"}]  # cut before its first word
+    calls = _stream_rounds(monkeypatch, [tool_round, cut_empty, _said("All finished."), _said("Never asked.")])
+    reply = engine.handle_text_query("read a.md")
+    assert len(calls) == 3  # tool round, cut empty round, whole summary: no continuation request
+    assert reply.startswith("All finished.")  # the sticky notice is left as it was (not this fix's concern)
+    assert engine.tts.spoken[0] == "All finished."

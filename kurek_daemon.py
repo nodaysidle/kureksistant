@@ -1345,7 +1345,8 @@ class KurekEngine:
         max_tool_turns = 15
         sentence_count = 0
         stream_error: str | None = None
-        truncated: str | None = None
+        truncated: str | None = None  # sticky across rounds: feeds the "incomplete" notice
+        final_truncated: str | None = None  # the last round's own cut: only a cut final round is continued
         turn_tools = list(self.openai_tools)
 
         for turn_idx in range(max_tool_turns):
@@ -1355,6 +1356,7 @@ class KurekEngine:
             tool_detected = False
             streamed_sentences = []
             flushed = False
+            final_truncated = None
 
             for ev in stream_deepseek_sentences(
                 messages=messages,
@@ -1467,6 +1469,7 @@ class KurekEngine:
                 elif ev_type == "done":
                     reply_text = ev.get("full_content", "") or " ".join(streamed_sentences)
                     truncated = ev.get("truncated") or truncated
+                    final_truncated = ev.get("truncated")
                     break
 
             if stream_error:
@@ -1544,6 +1547,7 @@ class KurekEngine:
                     elif ev.get("type") == "done":
                         reply_text = ev.get("full_content", "") or " ".join(streamed_sentences)
                         truncated = ev.get("truncated") or truncated
+                        final_truncated = ev.get("truncated")
                         break
             except Exception as e:
                 print(f"[Kurek] Summary synthesis notice: {e}")
@@ -1569,15 +1573,17 @@ class KurekEngine:
 
         reply_text = _strip_markup(reply_text)
         continuations = 0
-        while truncated and reply_text and continuations < MAX_CONTINUATIONS and not self._cancel_requested:
+        while final_truncated and reply_text and continuations < MAX_CONTINUATIONS and not self._cancel_requested:
             continuations += 1
-            print(f"[Kurek Continue] answer ended early ({truncated}); asking for the rest ({continuations}/{MAX_CONTINUATIONS})", flush=True)
+            print(f"[Kurek Continue] answer ended early ({final_truncated}); asking for the rest ({continuations}/{MAX_CONTINUATIONS})", flush=True)
             more_msgs = list(messages) + [
                 {"role": "assistant", "content": reply_text},
                 {"role": "user", "content": CONTINUE_PROMPT},
             ]
             more_sentences: list[str] = []
             truncated_now = None
+            more = ""
+            stop = False
             try:
                 for ev in stream_deepseek_sentences(
                     messages=more_msgs, tools=self.openai_tools or None, tool_choice="none", model="deepseek-flash"
@@ -1599,18 +1605,22 @@ class KurekEngine:
                         truncated_now = ev.get("truncated")
                         break
                     elif ev.get("type") == "error":
-                        truncated_now = truncated  # could not continue: keep the notice
-                        more = ""
+                        # could not continue: keep the notice, and keep what was already spoken
+                        more = _strip_markup(" ".join(more_sentences))
+                        stop = True
                         break
                 else:
-                    more, truncated_now = _strip_markup(" ".join(more_sentences)), truncated
+                    more, truncated_now = _strip_markup(" ".join(more_sentences)), final_truncated
             except Exception as e:
                 print(f"[Kurek Continue] notice: {e}", flush=True)
+                more = _strip_markup(" ".join(more_sentences))  # spoken already: it stays in the record
+                stop = True
+            if more:
+                reply_text = f"{reply_text} {more}".strip()
+            if stop or not more:
                 break
-            if not more:
-                break
-            reply_text = f"{reply_text} {more}".strip()
             truncated = truncated_now
+            final_truncated = truncated_now
         cut_notice = None
         answer_text = reply_text  # what later turns send the model: never the notice, which it would copy
         if truncated:
