@@ -101,9 +101,15 @@ def _fold(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+# Only the **User:** line right after a turn header is the owner's: a reply that contains
+# "**User:**" (quoted web text, an injection) must never count as something he said.
+_USER_TURN_RE = re.compile(r"^### \[[^\]\n]*\] turn\n\*\*User:\*\*(.*?)(?=\n\*\*Kurek:\*\*|\n### \[|\Z)",
+                           re.MULTILINE | re.DOTALL)
+
+
 def _user_turns(log: str) -> list[str]:
-    """What the user said, one folded string per turn, from the daily log's **User:** lines."""
-    return [_fold(t) for t in re.findall(r"\*\*User:\*\*(.*?)(?=\n\*\*Kurek:\*\*|\n### \[|\Z)", log, re.DOTALL)]
+    """What the user said, one folded string per turn: the **User:** line that opens each turn."""
+    return [_fold(t) for t in _USER_TURN_RE.findall(log)]
 
 
 def _existing_rules() -> str:

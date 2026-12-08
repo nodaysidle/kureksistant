@@ -512,6 +512,16 @@ MAX_CONTINUATIONS = 4  # an answer cut by the provider is continued this many ti
 CONTINUE_PROMPT = "Your answer was cut off. Continue exactly where it stopped. Do not repeat anything already said."
 
 
+_LOG_SPEAKER_RE = re.compile(r"\*\*(User|Kurek):\*\*")
+
+
+def _daily_log_safe(text: str) -> str:
+    """Kurek's side of a daily-log turn: no speaker labels or headings that could pose as a new
+    turn or as the owner's words. Never applied to what the owner said."""
+    text = _LOG_SPEAKER_RE.sub(r"\1:", text)
+    return re.sub(r"(?m)^(\s*)#", r"\1\\#", text)
+
+
 class KurekEngine:
     def __init__(self):
         self.state = KurekState.IDLE
@@ -610,11 +620,14 @@ class KurekEngine:
                 print(f"[Kurek] Whisper load error: {e}")
                 self.stt = None
 
-        # TTS: Grok voice via xAI direct or OpenRouter, then Gemini; spd-say with no key
-        xai_key = get_xai_key() or get_openrouter_api_key() or get_gemini_key()
-        if xai_key:
+        # TTS: Grok voice via xAI direct or OpenRouter, then Gemini; spd-say with no key.
+        # Only the xAI key goes in as xai_api_key: the engine looks up the OpenRouter and
+        # Gemini keys itself, and must never send them to api.x.ai.
+        xai_key = get_xai_key()
+        voice_key = xai_key or get_openrouter_api_key() or get_gemini_key()
+        if voice_key:
             print(f"[Kurek] Using Grok Cloud TTS (voice: {os.environ.get('KUREK_TTS_VOICE') or 'sal'}), xAI, OpenRouter, then Gemini…")
-            self.tts = create_tts_player({"tts_engine": "xai", "tts_voice": "sal", "xai_api_key": xai_key})
+            self.tts = create_tts_player({"tts_engine": "xai", "tts_voice": "sal", "xai_api_key": xai_key or ""})
         else:
             print("[Kurek] No cloud voice key — using local spd-say voice")
             self.tts = create_tts_player({"tts_engine": "system"})
@@ -686,7 +699,7 @@ class KurekEngine:
         print("[Kurek Confirm] Headless confirmation notifications bound.")
 
         self._history_lock = threading.RLock()
-        self._report_startup_problems(xai_key)
+        self._report_startup_problems(voice_key)
 
     def _report_startup_problems(self, xai_key: str | None) -> None:
         """One notification at startup listing anything that will break usage."""
@@ -980,6 +993,7 @@ class KurekEngine:
             end_query()  # no-op when handle_text_query already ended the clock
 
     def _process_recorded_audio(self):
+        epoch = self._speaker_epoch  # a cancel click during transcription moves it
         self.set_state(KurekState.THINKING)
         full_audio = np.concatenate(self.audio_buffer)
 
@@ -1004,6 +1018,12 @@ class KurekEngine:
             # The owner interrupted this turn and is recording again: his new words win. Not answered (that
             # would talk over his recording), but shown in full, so nothing he said vanishes.
             self._notify_failure(f"Not answered, you started a new recording: {transcript or '(nothing heard)'}")
+            return
+
+        if self._speaker_epoch != epoch:
+            # The owner cancelled while his words were being transcribed: not answered, and nothing
+            # spoken, but shown in full so nothing he said vanishes.
+            self._notify_failure(f"Not answered, you cancelled: {transcript or '(nothing heard)'}")
             return
 
         if stt_failure:
@@ -1146,7 +1166,8 @@ class KurekEngine:
                 try:
                     if not self._cancel_requested and not mute_speaker:
                         self.set_state(KurekState.SPEAKING)
-                        self.tts.speak("Something went wrong handling that request.")
+                        # enqueue, not speak: speak() drops the sentences already queued, cutting the reply.
+                        self.tts.enqueue("Something went wrong handling that request.")
                 except Exception as tts_err:
                     print(f"[Kurek] TTS error during failure report: {tts_err}")
                 if callback:
@@ -1774,7 +1795,7 @@ class KurekEngine:
             daily_dir.mkdir(parents=True, exist_ok=True)
             daily_file = daily_dir / f"{today}.md"
             ts = datetime.now().strftime("%H:%M:%S")
-            entry = f"\n### [{ts}] turn\n**User:** {user_prompt.strip()}\n**Kurek:** {reply_text.strip()}\n"
+            entry = f"\n### [{ts}] turn\n**User:** {user_prompt.strip()}\n**Kurek:** {_daily_log_safe(reply_text.strip())}\n"
             with open(daily_file, "a", encoding="utf-8") as f:
                 f.write(entry)
         except Exception as e:
@@ -2264,18 +2285,22 @@ def run_uds_server(engine: KurekEngine):
         except Exception:
             sock_path.unlink(missing_ok=True)
 
-    # Restrict the socket inode to the owning user only.
+    # Bind under a temporary name, make it private, listen, then rename it into place:
+    # a client that sees the path can always connect (bind() creates the file before listen()).
+    tmp_path = sock_path.with_name(f".{sock_path.name}.{os.getpid()}")
+    tmp_path.unlink(missing_ok=True)
     old_umask = os.umask(0o177)
     try:
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server.bind(str(sock_path))
+        server.bind(str(tmp_path))
     finally:
         os.umask(old_umask)
     try:
-        os.chmod(sock_path, 0o600)
+        os.chmod(tmp_path, 0o600)
     except OSError as e:
-        print(f"[Kurek UDS] Warning: could not chmod 0600 {sock_path}: {e}", flush=True)
+        print(f"[Kurek UDS] Warning: could not chmod 0600 {tmp_path}: {e}", flush=True)
     server.listen(16)
+    os.replace(tmp_path, sock_path)
     print(f"[Kurek UDS] 🚀 Listening at Unix Domain Socket: {sock_path} (0600)", flush=True)
 
     def _client_handler(conn: socket.socket):
