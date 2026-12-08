@@ -48,9 +48,9 @@ def _describe_frame_with_vision(jpeg_bytes: bytes, question: str) -> str:
         prompt = (
             question
             or "Look through the window at the courtyard/entrance outside. "
-            "Briefly state whether any car, vehicle, or person is currently in the "
+            "State whether any car, vehicle, or person is currently in the "
             "entrance area (ignore the parked car far on the right edge and any indoor "
-            "objects or cats unless asked). Keep it to 1-2 short natural sentences."
+            "objects or cats unless asked). Answer in natural spoken sentences."
         )
         resp = client.models.generate_content(
             model="gemini-2.5-flash",

@@ -204,7 +204,7 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
             return f"Text extracted ({len(text)} chars). Saved: {out.name}"
 
         prompt_map = {
-            "summarize":      f"Summarize this PDF document concisely:\n\n{text}",
+            "summarize":      f"Summarize this PDF document:\n\n{text}",
             "analyze":        f"Analyze this document thoroughly:\n\n{text}",
             "translate_hint": f"What language is this document in and what does it say? Summarize:\n\n{text}",
             "reformat":       f"Reformat this text cleanly with proper structure:\n\n{text}",
@@ -285,7 +285,7 @@ def _process_text_doc(path: Path, file_type: str, action: str,
 
     instruction = params.get("instruction", "")
     prompt_map  = {
-        "summarize":  f"Summarize this document concisely:\n\n{content[:40000]}",
+        "summarize":  f"Summarize this document:\n\n{content[:40000]}",
         "analyze":    f"Analyze this document:\n\n{content[:40000]}",
         "reformat":   f"Reformat this text with clean structure, proper headings and paragraphs:\n\n{content[:40000]}",
         "fix":        f"Fix grammar, spelling and style issues in this text:\n\n{content[:40000]}",
