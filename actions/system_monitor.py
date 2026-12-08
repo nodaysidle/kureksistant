@@ -221,7 +221,7 @@ class SystemMonitor:
         if gpu >= 0 and gpu >= self.thresholds["gpu"] and self._can_alert("gpu"):
             alerts.append(
                 f"[SYSTEM_ALERT] GPU load is at {gpu:.0f}%. "
-                "Briefly inform the user in their language."
+                "Inform the user in their language."
             )
             self._record("gpu")
 

@@ -1,0 +1,67 @@
+--- dream prompt ---
+You are the subconscious reflective layer of Kurek (JARVIS).
+Review the user interactions and activities from 2026-12-07:
+
+
+### [10:00:00] turn
+**User:** I switched my editor to helix.
+**Kurek:** Noted.
+
+
+Write an evocative, prose reflection ("Dream") summarizing the day's technical achievements, human-agent collaboration, and cognitive themes.
+Do not output robotic bullet points.
+Write 2-3 atmospheric paragraphs.
+
+--- proposal prompt ---
+Review the interactions from 2026-12-07 and extract what is new and lasting:
+
+
+### [10:00:00] turn
+**User:** I switched my editor to helix.
+**Kurek:** Noted.
+
+
+Rules the user already has.
+Do not repeat or rephrase any of them:
+- [manners] Say hello in a friendly tone.
+- [terminal] Open terminals with xdg-terminal-exec.
+
+What Kurek knows about the user TODAY (it may have been corrected after 2026-12-07; it wins over that day's conversation):
+[LEARNED MEMORY]
+Learned from conversations, newest wins:
+an entry replaces the one it supersedes.
+[USER RULES] outrank all of it.
+Entries marked 'set by the user' were confirmed by the user outside the chat:
+treat them as current, over older chat turns and recalled logs, without asking again.
+To correct an entry, call manage_memory with replaces=<its #id>.
+- [#1] (fact, 2026-12-08, said in chat) terminal:
+foot
+- [#2] (preference, 2026-12-08, said in chat) likes dark themes.
+
+[USER]
+Name:
+Tester
+Likes tea
+
+[MUSE_CORE_MEMORY]
+- editor:
+helix
+- city:
+Koper
+
+Return a concise Markdown block with exactly these two sections.
+End every bullet with " || " and the user's exact words, copied from a **User:** line above:
+## Facts about the user
+- (lasting facts:
+identity, setup, tools, places, preferences, one per bullet) || (exact words from a **User:** line)
+
+## Rules for how Kurek should behave
+- (standing instructions the user stated or clearly demonstrated, one per bullet) || (exact words from a **User:** line)
+
+Only the user's own words count:
+leave out anything you saw only in a **Kurek:** line.
+Leave out anything the rules or today's knowledge already say, anything they contradict (it was corrected), one-off tasks, and remarks about Kurek's own mistakes.
+If there is nothing new, return exactly:
+NONE
+
+# exact-sha256: 2e05682ce72be1c54b78abdbe26008b3ab92faed59bfe49170f603c756cf2bd0

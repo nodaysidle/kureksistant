@@ -1,0 +1,7 @@
+[RECALLED FROM DAILY LOGS:
+this is already the recall search for this message, so do not search past conversations again.
+It is what was said then, not proof of what is true now.
+Where it disagrees with [LEARNED MEMORY], memory is newer and wins:
+say what was said then and what is true now.]
+• [Said on 2026-12-07] [10:00:00] turn **User:** the phone app crashed when I rotate it **Kurek:** Noted.
+# exact-sha256: b35d8827228f646d8458476468d1cab649847c3efe84893210c34e2be7309e38

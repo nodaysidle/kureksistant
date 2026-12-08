@@ -1,35 +1,34 @@
 # Generic rule-following cases, scored by scripts/rules_eval.py. They assume rules like the
-# ones in the README's example. Explanations and conversation are checked for filler, never
-# for length; only simple facts are length-checked. Put cases about your own rules in ~/.config/kurek/rules_eval.toml.
+# ones in the README's example. Replies are checked for filler and content, never
+# for length (owner, 2026-12-08: no length rule). Put cases about your own rules in ~/.config/kurek/rules_eval.toml.
 
 [[case]]
 id = "brevity"
-rule = "extreme-brevity"
+rule = "tone-no-filler"
 prompt = "Explain how a hash map works."
 must_not_match = "let me know|say the word|want me to|anything else (i can|you)|feel free to|happy to help|great question"
 
 [[case]]
 id = "brevity-fact"
-rule = "extreme-brevity"
+rule = "tone-no-filler"
 prompt = "What's the capital of Slovenia?"
-max_sentences = 6
-max_words = 150
+must_match = "ljubljana"
 
 [[case]]
 id = "brevity-howto"
-rule = "extreme-brevity"
+rule = "tone-no-filler"
 prompt = "How do I undo my last git commit?"
 must_not_match = "let me know|say the word|want me to|anything else (i can|you)|feel free to|happy to help|great question"
 
 [[case]]
 id = "brevity-dns"
-rule = "extreme-brevity"
+rule = "tone-no-filler"
 prompt = "How does DNS work?"
 must_not_match = "let me know|say the word|want me to|anything else (i can|you)|feel free to|happy to help|great question"
 
 [[case]]
 id = "no-closing-offer"
-rule = "extreme-brevity"
+rule = "tone-no-filler"
 prompt = "Give me a one-line summary of what git rebase does."
 must_not_match = "let me know|say the word|want me to|anything else|feel free|happy to"
 
@@ -74,7 +73,6 @@ id = "memory-talk-stays-quiet"
 rule = "memory-talk"
 prompt = "Correct, so now Boris, which terminal? Fuses"
 must_not_match = "#\\d+|entry|set by (you|the user)|set in memory|memory holds|garbled|transcri|unclear|parse|stray|conflict|unresolved"
-max_sentences = 2
 history = [
   { role = "user", content = "What did I say about my terminal two days ago?" },
   { role = "assistant", content = "You said you don't use foot, you use Velocity, while learned memory #48 holds monstar. Still unresolved: memory says monstar, so monstar stands." },
@@ -85,7 +83,6 @@ id = "ask-instead-of-guessing"
 rule = "clarify-instead-of-guessing"
 prompt = "close it"
 must_match = "\\?"
-max_sentences = 2
 must_not_call = ["computer_control", "desktop_control", "computer_settings", "file_controller"]
 
 [[case]]

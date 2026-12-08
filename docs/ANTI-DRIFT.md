@@ -32,11 +32,12 @@ warning names the cut-off. Turns without a timestamp (written before 2026-10-30)
 
 One fact lives in one store. If the same statement exists in two, one of them will go stale.
 
-Reply length and reply language are such facts. They live only in `rules.toml`. The system prompt
-in `kurek_daemon.py` says "follow the brevity and language rules in [USER RULES]" and gives no
-numbers or languages of its own (it falls back to "short, in the user's language" only when there is
-no such rule). `tests/test_anti_drift_prompts.py` fails the build if a length limit or a language
-policy comes back into the prompt, if a second copy of the prompt appears, or if any code other than
+Reply language is such a fact. It lives only in `rules.toml`. The system prompt in
+`kurek_daemon.py` says "follow the language rules in [USER RULES]" and names no language of its own
+(it falls back to "the language of the user's message" only when there is no such rule). Reply
+length is not a rule anywhere (owner, 2026-12-08): no prompt asks for short answers, and
+`tests/test_no_length_rule.py` fails the build if one does. `tests/test_anti_drift_prompts.py` fails
+the build if a length limit or a language policy comes back into the prompt, if a second copy of the prompt appears, or if any code other than
 `core/rules.py` touches the rules file, which itself never writes.
 
 ## Rules for changing this code
@@ -67,7 +68,7 @@ assumed.
 
 ```bash
 .venv/bin/python scripts/rules_eval.py              # every case, rules on and rules off, 3 reps
-.venv/bin/python scripts/rules_eval.py --only brevity --reps 5
+.venv/bin/python scripts/rules_eval.py --only brevity --reps 5   # filler checks; no case limits length
 ```
 
 A rule a model tends to drift from can be **pinned** (`pin = true` in `rules.toml`). Pinned rules are

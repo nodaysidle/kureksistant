@@ -116,7 +116,7 @@ def _knowledge_files(vault_dir: Path) -> list[Path]:
 
 def _cap(text: str) -> str:
     if len(text) > _MAX_CHARS:
-        return text[:_MAX_CHARS] + "\n\n... [Truncated for voice/context brevity. Request specific sections if needed.]"
+        return text[:_MAX_CHARS] + "\n\n... [Truncated here: the note continues. Request specific sections to hear the rest.]"
     return text
 
 

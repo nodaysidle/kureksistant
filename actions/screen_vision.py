@@ -181,7 +181,7 @@ def query_vision(jpeg_bytes: bytes, prompt: str) -> str:
     system_instruction = (
         "You are Kurek's high-speed visual cortex for an Arch Linux (Hyprland) workspace. "
         "You are looking directly at the user's active monitor. "
-        "Be candid, sharp, concise, and direct like Jarvis. Answer in 1 to 3 punchy sentences. "
+        "Be candid, sharp and direct like Jarvis. "
         "Do NOT output markdown asterisks, raw URLs, code blocks, or conversational filler. "
         "Report directly from what is visible on screen rather than guessing; "
         "focus on key compiler errors, active windows, code context, or design elements requested."
@@ -241,7 +241,7 @@ def _watch_loop(topic: str, interval: int = 4):
                     f"You are Kurek. You are silently watching the user's screen observing: '{topic}'.\n"
                     f"Visual observation just captured: \"{raw_vision}\"\n"
                     "If there is a valuable insight, critique, suggestion, warning, or candid reaction, "
-                    "provide a short, punchy 1-2 sentence spoken comment (no markdown, no asterisks). "
+                    "provide a spoken comment (no markdown, no asterisks). "
                     "If nothing important, actionable, or noteworthy changed, respond with exactly: SILENT"
                 )
                 comment = query_deepseek(prompt=prompt, model="deepseek-flash")

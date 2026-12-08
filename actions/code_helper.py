@@ -361,7 +361,6 @@ def _explain_action(file_path, code, player) -> str:
     model  = _get_gemini()
     prompt = f"""Explain what this code does in simple, clear language.
 Focus on: what it does, how it works, and any important details.
-Be concise — 3 to 6 sentences maximum.
 
 Code:
 {code[:4000]}
