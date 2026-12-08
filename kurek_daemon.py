@@ -1345,7 +1345,7 @@ class KurekEngine:
         max_tool_turns = 15
         sentence_count = 0
         stream_error: str | None = None
-        truncated: str | None = None  # sticky across rounds: feeds the "incomplete" notice
+        truncated: str | None = None  # whether the FINAL answer is still cut (set from final_truncated after the continuation loop): feeds the "incomplete" notice
         final_truncated: str | None = None  # the last round's own cut: only a cut final round is continued
         turn_tools = list(self.openai_tools)
 
@@ -1468,7 +1468,6 @@ class KurekEngine:
 
                 elif ev_type == "done":
                     reply_text = ev.get("full_content", "") or " ".join(streamed_sentences)
-                    truncated = ev.get("truncated") or truncated
                     final_truncated = ev.get("truncated")
                     break
 
@@ -1546,7 +1545,6 @@ class KurekEngine:
                             streamed_sentences.append(raw_sentence)
                     elif ev.get("type") == "done":
                         reply_text = ev.get("full_content", "") or " ".join(streamed_sentences)
-                        truncated = ev.get("truncated") or truncated
                         final_truncated = ev.get("truncated")
                         break
             except Exception as e:
@@ -1621,6 +1619,7 @@ class KurekEngine:
                 break
             truncated = truncated_now
             final_truncated = truncated_now
+        truncated = final_truncated  # the notice follows only the final answer: an earlier cut round whose answer came whole later is not "incomplete"
         cut_notice = None
         answer_text = reply_text  # what later turns send the model: never the notice, which it would copy
         if truncated:

@@ -161,7 +161,14 @@ def test_a_cut_empty_round_then_a_whole_summary_is_not_continued(monkeypatch, tm
     tool_round = [_tool_call_event("file_controller", '{"action": "read", "path": "a.md"}')]
     cut_empty = [{"type": "done", "full_content": "", "truncated": "length"}]  # cut before its first word
     calls = _stream_rounds(monkeypatch, [tool_round, cut_empty, _said("All finished."), _said("Never asked.")])
-    reply = engine.handle_text_query("read a.md")
+    events: list[dict] = []
+    reply = engine.handle_text_query("read a.md", callback=events.append)
     assert len(calls) == 3  # tool round, cut empty round, whole summary: no continuation request
-    assert reply.startswith("All finished.")  # the sticky notice is left as it was (not this fix's concern)
-    assert engine.tts.spoken[0] == "All finished."
+    assert reply == "All finished."  # the whole answer is not labelled incomplete: only the final answer's cut counts
+    assert not any(n in reply for n in daemon.TRUNCATED_NOTICES.values())
+    assert "incomplete" not in reply and "length limit" not in reply
+    assert engine.tts.spoken == ["All finished."]  # nothing of a notice is spoken
+    done = events[-1]
+    assert done["type"] == "done" and done["reply"] == "All finished."
+    assert "truncated" not in done
+    assert engine.history[-1]["content"] == "All finished."
