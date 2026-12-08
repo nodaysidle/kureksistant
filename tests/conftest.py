@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # numpy+PortAudio import deadlock; see scripts/verify.sh
+
 import sys
 from pathlib import Path
 
@@ -54,6 +57,25 @@ def _isolated_xdg_dirs(tmp_path_factory, monkeypatch):
     state_home.mkdir()
     monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
     monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home_and_keys(tmp_path_factory, monkeypatch):
+    """No test reads the owner's HOME, ~/.config/kurek/rules.toml, repo .env or config/api_keys.json."""
+    root = tmp_path_factory.mktemp("home")
+    home, cfg = root / "home", root / "config"
+    home.mkdir()
+    cfg.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    from core import rules
+    monkeypatch.setattr(rules, "RULES_PATH", cfg / "kurek" / "rules.toml")
+    from memory import config_manager
+    monkeypatch.setattr(config_manager, "_load_env_file", lambda: {})
+    monkeypatch.setattr(config_manager, "CONFIG_DIR", root / "repo-config")
+    monkeypatch.setattr(config_manager, "CONFIG_FILE", root / "repo-config" / "api_keys.json")
+    from actions import screen_vision
+    monkeypatch.setattr(screen_vision, "BASE_DIR", root / "repo")
 
 
 @pytest.fixture(autouse=True)

@@ -154,7 +154,8 @@ def test_safari_opens_the_default_browser(monkeypatch):
 
 
 def test_file_manager_names_open_the_home_folder(monkeypatch):
-    home = str(open_app.Path.home())
+    home = open_app._APP_ALIASES["file explorer"]["Linux"]  # fixed at import; HOME is a temp dir under test
+    assert home
     assert open_app._normalize("file explorer") == home
     assert open_app._normalize("finder") == home
     runs = []
