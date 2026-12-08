@@ -983,6 +983,7 @@ class KurekEngine:
             end_query()  # no-op when handle_text_query already ended the clock
 
     def _process_recorded_audio(self):
+        epoch = self._speaker_epoch  # a cancel click during transcription moves it
         self.set_state(KurekState.THINKING)
         full_audio = np.concatenate(self.audio_buffer)
 
@@ -1007,6 +1008,12 @@ class KurekEngine:
             # The owner interrupted this turn and is recording again: his new words win. Not answered (that
             # would talk over his recording), but shown in full, so nothing he said vanishes.
             self._notify_failure(f"Not answered, you started a new recording: {transcript or '(nothing heard)'}")
+            return
+
+        if self._speaker_epoch != epoch:
+            # The owner cancelled while his words were being transcribed: not answered, and nothing
+            # spoken, but shown in full so nothing he said vanishes.
+            self._notify_failure(f"Not answered, you cancelled: {transcript or '(nothing heard)'}")
             return
 
         if stt_failure:

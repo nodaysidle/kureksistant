@@ -147,6 +147,59 @@ def test_a_late_transcript_is_shown_not_answered(monkeypatch) -> None:
     assert engine.tts.spoken == []
 
 
+def test_a_cancel_during_transcription_is_shown_not_answered(monkeypatch) -> None:
+    engine, notes, _processed = _engine(monkeypatch, _Mic())
+    engine.audio_buffer = [np.zeros(160, dtype=np.float32)]
+
+    class _CancelledSTT:
+        def transcribe(self, _audio, sample_rate):
+            engine._cancel_requested = True  # the owner clicked cancel, exactly as toggle() records it
+            engine._speaker_epoch += 1
+            return "turn the lights off in the office"
+
+    engine.stt = _CancelledSTT()
+    answered: list[str] = []
+    monkeypatch.setattr(engine, "handle_text_query", lambda text, **_k: answered.append(text))
+    engine._process_recorded_audio()
+    assert answered == []
+    assert "turn the lights off in the office" in notes[0]
+    assert engine.tts.spoken == []
+
+
+def test_a_cancel_during_failed_transcription_says_nothing(monkeypatch) -> None:
+    engine, notes, _processed = _engine(monkeypatch, _Mic())
+    engine.audio_buffer = [np.zeros(160, dtype=np.float32)]
+
+    class _FailingSTT:
+        def transcribe(self, _audio, sample_rate):
+            engine._cancel_requested = True
+            engine._speaker_epoch += 1
+            raise daemon.STTError("boom")
+
+    engine.stt = _FailingSTT()
+    answered: list[str] = []
+    monkeypatch.setattr(engine, "handle_text_query", lambda text, **_k: answered.append(text))
+    engine._process_recorded_audio()
+    assert answered == []
+    assert engine.tts.spoken == []  # no "My speech recognition failed" after a cancel
+
+
+def test_an_uncancelled_transcript_is_answered(monkeypatch) -> None:
+    engine, notes, _processed = _engine(monkeypatch, _Mic())
+    engine.audio_buffer = [np.zeros(160, dtype=np.float32)]
+
+    class _PlainSTT:
+        def transcribe(self, _audio, sample_rate):
+            return "what time is it"
+
+    engine.stt = _PlainSTT()
+    answered: list[str] = []
+    monkeypatch.setattr(engine, "handle_text_query", lambda text, **_k: answered.append(text))
+    engine._process_recorded_audio()
+    assert answered == ["what time is it"]
+    assert notes == []
+
+
 def test_a_leftover_stream_is_closed_before_a_new_one_opens(monkeypatch) -> None:
     mic = _Mic()
     engine, _notes, _processed = _engine(monkeypatch, mic)
