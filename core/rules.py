@@ -76,6 +76,8 @@ def load_rules(path: Path | None = None) -> RuleSet:
     rules: list[Rule] = []
     seen: set[str] = set()
     for i, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            raise RulesError(f"{path}: rule #{i} must be a table ([[rule]] with id and text)")
         rid, text = entry.get("id"), entry.get("text")
         if not isinstance(rid, str) or not rid.strip():
             raise RulesError(f"{path}: rule #{i} has no id")
