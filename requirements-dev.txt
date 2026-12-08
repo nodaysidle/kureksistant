@@ -6,6 +6,7 @@
 
 pytest==9.1.1
 ruff==0.16.10
+mypy==2.4.0
 
 # Only for the 3 tests that use pytest.importorskip("pandas") (issue #34: latin-1 CSV / TSV in
 # file_processor). pandas stays OPTIONAL at runtime: it is not in requirements.txt or requirements.lock.

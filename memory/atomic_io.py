@@ -8,7 +8,7 @@ from pathlib import Path
 PRIVATE_MODE = 0o600
 
 
-def atomic_write_text(path: str | os.PathLike, text: str, mode: int = PRIVATE_MODE) -> None:
+def atomic_write_text(path: str | os.PathLike[str], text: str, mode: int = PRIVATE_MODE) -> None:
     """Write ``text`` to ``path`` atomically.
 
     Writes a temp file in the same directory, fsyncs it, chmods it to ``mode``
@@ -33,7 +33,7 @@ def atomic_write_text(path: str | os.PathLike, text: str, mode: int = PRIVATE_MO
         raise
 
 
-def chmod_private(*paths: str | os.PathLike) -> None:
+def chmod_private(*paths: str | os.PathLike[str]) -> None:
     """Best-effort chmod 0600 on files that exist (e.g. a SQLite db and its -wal/-shm)."""
     for p in paths:
         try:

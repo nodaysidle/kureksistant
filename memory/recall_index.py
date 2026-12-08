@@ -108,13 +108,13 @@ def recent(days: list[str], limit: int = 5) -> list[tuple[str, str]]:
     )
 
 
-def _day_filter(days: list[str] | None) -> tuple[str, tuple]:
+def _day_filter(days: list[str] | None) -> tuple[str, tuple[str, ...]]:
     if not days:
         return "", ()
     return f" AND day IN ({','.join('?' * len(days))})", tuple(days)
 
 
-def _run(sql: str, args: tuple) -> list[tuple[str, str]]:
+def _run(sql: str, args: tuple[object, ...]) -> list[tuple[str, str]]:
     with _lock:
         conn = _connect(None)
         try:

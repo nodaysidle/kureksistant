@@ -118,7 +118,7 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
                          f"same as #{dup['id']}", None, source, target),
                     )
                 conn.execute("COMMIT")
-                return dup["id"]
+                return int(dup["id"])
             if replaced:
                 raise LedgerError(f"memory #{supersedes} was already replaced or forgotten")
             supersedes = target
@@ -126,8 +126,11 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
                 "INSERT INTO ledger (ts, kind, key, text, heard, source, supersedes) VALUES (?,?,?,?,?,?,?)",
                 (datetime.now().isoformat(timespec="seconds"), kind, key, text, heard, source, supersedes),
             )
+            rowid = cur.lastrowid
+            if rowid is None:
+                raise RuntimeError("ledger insert returned no row id")
             conn.execute("COMMIT")
-            return cur.lastrowid
+            return rowid
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -159,8 +162,11 @@ def retract(target_id: int, reason: str, source: str, *, db_path: Path | None = 
                 (datetime.now().isoformat(timespec="seconds"), "retract", None, reason, None,
                  source, int(target_id)),
             )
+            rowid = cur.lastrowid
+            if rowid is None:
+                raise RuntimeError("ledger insert returned no row id")
             conn.execute("COMMIT")
-            return cur.lastrowid
+            return rowid
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
