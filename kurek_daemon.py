@@ -610,11 +610,14 @@ class KurekEngine:
                 print(f"[Kurek] Whisper load error: {e}")
                 self.stt = None
 
-        # TTS: Grok voice via xAI direct or OpenRouter, then Gemini; spd-say with no key
-        xai_key = get_xai_key() or get_openrouter_api_key() or get_gemini_key()
-        if xai_key:
+        # TTS: Grok voice via xAI direct or OpenRouter, then Gemini; spd-say with no key.
+        # Only the xAI key goes in as xai_api_key: the engine looks up the OpenRouter and
+        # Gemini keys itself, and must never send them to api.x.ai.
+        xai_key = get_xai_key()
+        voice_key = xai_key or get_openrouter_api_key() or get_gemini_key()
+        if voice_key:
             print(f"[Kurek] Using Grok Cloud TTS (voice: {os.environ.get('KUREK_TTS_VOICE') or 'sal'}), xAI, OpenRouter, then Gemini…")
-            self.tts = create_tts_player({"tts_engine": "xai", "tts_voice": "sal", "xai_api_key": xai_key})
+            self.tts = create_tts_player({"tts_engine": "xai", "tts_voice": "sal", "xai_api_key": xai_key or ""})
         else:
             print("[Kurek] No cloud voice key — using local spd-say voice")
             self.tts = create_tts_player({"tts_engine": "system"})
@@ -686,7 +689,7 @@ class KurekEngine:
         print("[Kurek Confirm] Headless confirmation notifications bound.")
 
         self._history_lock = threading.RLock()
-        self._report_startup_problems(xai_key)
+        self._report_startup_problems(voice_key)
 
     def _report_startup_problems(self, xai_key: str | None) -> None:
         """One notification at startup listing anything that will break usage."""
