@@ -1,6 +1,6 @@
 # AGENTS.md — Kurek (Kureksistant)
 
-- Full self-check: `bash scripts/verify.sh` (runs an isolated copy on a throwaway port; never touches the live DB, socket or port 8790).
+- Full self-check: `bash scripts/verify.sh` (runs an isolated copy on a throwaway port; never touches the live DB, socket or port 8790). It checks HEAD; before committing, use `bash scripts/verify.sh --worktree` to include your uncommitted changes.
 - Tests and ad-hoc scripts never open the live ledger (`$XDG_DATA_HOME/kurek/kurek_memory.db`) or bind the live port 8790; use temp databases and throwaway ports (e.g. 18791). Export `OPENBLAS_NUM_THREADS=1` before importing `kurek_daemon` in tests (OpenBLAS / PortAudio dlopen deadlock).
 - Kurek is headless by design: do not introduce GUI libraries.
 

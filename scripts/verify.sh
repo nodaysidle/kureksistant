@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# scripts/verify.sh [SHA] — owner-agent self-check for kureksistant.
+# scripts/verify.sh [SHA | --worktree] — owner-agent self-check for kureksistant.
 # Runs a commit headlessly in an ISOLATED temp copy and prints PASS/FAIL.
 #
 # Safety (never touches a live install):
 #   * code comes from `git archive <SHA>` into a temp dir (repo-relative
 #     memory/kurek_memory.db of the live checkout is never opened)
+#   * --worktree verifies uncommitted work (tracked + new, non-ignored files) via a throwaway index
 #   * HOME, XDG_RUNTIME_DIR, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME
 #     point into the temp dir (no ~/.env keys, no live kurek.sock or DB)
 #   * daemon binds 127.0.0.1 only on a throwaway port (default 18791,
@@ -32,7 +33,28 @@ if [ -z "${VERIFY_SANITIZED:-}" ]; then
   exec "$(PATH=/usr/bin:/bin command -v env)" -i "${keep[@]}" bash "$0" "$@"
 fi
 REPO_ROOT=$(git rev-parse --show-toplevel) || { echo "FAIL: not a git repo"; exit 2; }
-SHA=$(git -C "$REPO_ROOT" rev-parse "${1:-HEAD}^{commit}") || { echo "FAIL: bad rev"; exit 2; }
+WORKTREE=0
+if [ "${1:-}" = "--worktree" ]; then WORKTREE=1; shift; fi
+BASE_SHA=$(git -C "$REPO_ROOT" rev-parse "${1:-HEAD}^{commit}") || { echo "FAIL: bad rev"; exit 2; }
+SHA=$BASE_SHA
+DIRTY=$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal | wc -l)
+if [ "$WORKTREE" = 1 ]; then
+  [ -z "${1:-}" ] || { echo "FAIL: --worktree takes no revision"; exit 2; }
+  # Snapshot tracked + new non-ignored files through a throwaway index: the real
+  # index, working tree, refs and stash are untouched (a stash snapshot would miss new files).
+  IDX=$(mktemp -t kurek-verify-index-XXXXXX)
+  if ! { GIT_INDEX_FILE=$IDX git -C "$REPO_ROOT" read-tree HEAD &&
+         GIT_INDEX_FILE=$IDX git -C "$REPO_ROOT" add -A &&
+         TREE=$(GIT_INDEX_FILE=$IDX git -C "$REPO_ROOT" write-tree) &&
+         SHA=$(git -C "$REPO_ROOT" -c user.name=verify -c user.email=verify@localhost \
+           commit-tree "$TREE" -p HEAD -m "verify worktree"); }; then
+    rm -f "$IDX"; echo "FAIL: cannot snapshot the working tree"; exit 2
+  fi
+  rm -f "$IDX"
+elif [ -z "${1:-}" ] && [ "$DIRTY" -gt 0 ]; then
+  printf '\033[1mverifying %s; the working tree has %s uncommitted change(s) NOT included (use --worktree)\033[0m\n' \
+    "$(git -C "$REPO_ROOT" rev-parse --short "$SHA")" "$DIRTY"
+fi
 PORT=${VERIFY_PORT:-18791}
 if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$PORT" -gt 65535 ]; then
     echo "FAIL: bad VERIFY_PORT"
@@ -164,5 +186,7 @@ PY
 step ledger ledger_check
 
 RESULT=$([ $ok = 1 ] && echo PASS || echo FAIL)
-{ echo "VERIFY $RESULT sha=$SHA"; printf '  %s\n' "${RES[@]}"; } | tee "${VERIFY_OUT:-/dev/null}"
+LABEL="sha=$SHA"
+[ "$WORKTREE" = 1 ] && LABEL="sha=$SHA (working tree on $(git -C "$REPO_ROOT" rev-parse --short "$BASE_SHA"))"
+{ echo "VERIFY $RESULT $LABEL"; printf '  %s\n' "${RES[@]}"; } | tee "${VERIFY_OUT:-/dev/null}"
 [ $ok = 1 ]
