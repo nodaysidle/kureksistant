@@ -1,0 +1,12 @@
+--- sandboxed ---
+• run:
+sandboxed, auditable runner for allowlisted read-only inspection and build/test commands (action='exec' with cmd='...').
+Destructive commands are blocked. 
+
+--- KUREK_REMOTE_ALLOW_EXEC=1 ---
+• run:
+⚠️ UNRESTRICTED SHELL ENABLED (KUREK_REMOTE_ALLOW_EXEC=1).
+Can execute arbitrary shell commands as the user via action='exec' with cmd='...'.
+Prefer read-only commands and confirm before anything destructive. 
+
+# exact-sha256: abaa7ee47b2e1806ec4ec492ce22bbf3ad8a71f23d15656beadd8b0f9d77dd3f
