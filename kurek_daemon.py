@@ -1156,7 +1156,8 @@ class KurekEngine:
                 try:
                     if not self._cancel_requested and not mute_speaker:
                         self.set_state(KurekState.SPEAKING)
-                        self.tts.speak("Something went wrong handling that request.")
+                        # enqueue, not speak: speak() drops the sentences already queued, cutting the reply.
+                        self.tts.enqueue("Something went wrong handling that request.")
                 except Exception as tts_err:
                     print(f"[Kurek] TTS error during failure report: {tts_err}")
                 if callback:
