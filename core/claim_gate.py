@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from typing import Any
 from datetime import datetime
 from pathlib import Path
 
@@ -35,7 +36,7 @@ _FILE_DELETE = frozenset({"delete", "remove", "rm", "unlink"})
 _RUN_EXEC = frozenset({"exec", "shell", ""})  # "" = no action given, which run treats as exec
 _CODE_WRITE = frozenset({"write", "edit", "build", "auto", "optimize"})
 _REMEMBER = frozenset({"remember", ""})  # "" = no action given, which manage_memory treats as remember
-CLAIMS: dict[str, tuple[re.Pattern, dict[str, frozenset | None]]] = {
+CLAIMS: dict[str, tuple[re.Pattern[str], dict[str, frozenset[str] | None]]] = {
     "DELETED": (
         re.compile(r"\b(deleted|removed|trashed|erased)\b|\bmoved\b[^.]*\btrash\b", re.I),
         {"file_controller": _FILE_DELETE, "run": _RUN_EXEC},
@@ -74,15 +75,16 @@ def classify(result: object) -> str:
     return "ok"
 
 
-def record(tool: str, args: object, result: object) -> dict:
+def record(tool: str, args: object, result: object) -> dict[str, Any]:
     """One ledger entry for the turn."""
     return {"tool": tool, "args": args if isinstance(args, dict) else {}, "outcome": classify(result)}
 
 
-def _binds(claim: str, entry: dict) -> bool:
-    actions = CLAIMS[claim][1].get(entry["tool"], False)
-    if actions is False:
+def _binds(claim: str, entry: dict[str, Any]) -> bool:
+    by_tool = CLAIMS[claim][1]
+    if entry["tool"] not in by_tool:
         return False
+    actions = by_tool[entry["tool"]]
     return actions is None or str(entry["args"].get("action", "")).lower().strip() in actions
 
 
@@ -91,7 +93,7 @@ def _said_by_you(text: str, start: int) -> bool:
     return bool(_YOU_BEFORE.search(text[:start]))
 
 
-def evaluate(sentence: str, ledger: list[dict]) -> list[dict]:
+def evaluate(sentence: str, ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Claims in one sentence that no outcome in this turn's ledger backs."""
     text = sentence.strip()
     if not text or "?" in text:
@@ -125,7 +127,7 @@ def _append(line: str) -> None:
         f.write(line + "\n")
 
 
-def observe(sentence: str, ledger: list[dict]) -> list[dict]:
+def observe(sentence: str, ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Check a sentence, log any claim without backing, return the hits. The daemon wraps this call."""
     if os.environ.get("KUREK_CLAIM_GATE", "observe").lower() == "off":
         return []

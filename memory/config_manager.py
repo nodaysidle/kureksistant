@@ -1,6 +1,7 @@
 import json
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 from memory.atomic_io import atomic_write_text
 
@@ -22,7 +23,7 @@ def config_exists() -> bool:
 def save_api_keys(gemini_api_key: str) -> None:
     ensure_config_dir()
 
-    data: dict = {}
+    data: dict[str, Any] = {}
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -33,7 +34,7 @@ def save_api_keys(gemini_api_key: str) -> None:
 
     atomic_write_text(CONFIG_FILE, json.dumps(data, indent=2))
 
-def _load_env_file() -> dict:
+def _load_env_file() -> dict[str, Any]:
     env_vars = {}
     env_file = BASE_DIR / ".env"
     if env_file.exists():
@@ -47,7 +48,7 @@ def _load_env_file() -> dict:
             pass
     return env_vars
 
-def load_api_keys() -> dict:
+def load_api_keys() -> dict[str, Any]:
     data = {}
     if CONFIG_FILE.exists():
         try:
@@ -105,7 +106,7 @@ def get_typesafe_key() -> str | None:
     return keys.get("TYPESAFE_API_KEY") or keys.get("typesafe_api_key") or os.environ.get("TYPESAFE_API_KEY")
 
 
-def typesafe_client():
+def typesafe_client() -> Any:
     """The client for Jev triage, or None when no key is set.
 
     When TYPESAFE_BASE_URL points at api.liquid.ai the server wants its own key (LIQUID_API_KEY)
@@ -153,7 +154,7 @@ def is_configured() -> bool:
 
 def get_wake_word() -> str:
     """Return wake phrase, defaulting to 'Hey Kurek'."""
-    return load_api_keys().get("wake_word", "Hey Kurek")
+    return cast(str, load_api_keys().get("wake_word", "Hey Kurek"))
 
 def get_assistant_name() -> str:
     """Return configured assistant name, defaulting to 'Kurek'."""
@@ -219,7 +220,7 @@ def resolve_hermes_memory_dirs() -> list[Path]:
 def save_assistant_config(assistant_name: str, user_name: str) -> None:
     """Persist assistant name and user name to config."""
     ensure_config_dir()
-    data: dict = {}
+    data: dict[str, Any] = {}
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -248,7 +249,7 @@ def save_voice(voice_name: str) -> None:
     """Persist the chosen Live voice. Unknown names collapse to the default so a
     bad value can never reach the API and break the session."""
     ensure_config_dir()
-    data: dict = {}
+    data: dict[str, Any] = {}
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -261,12 +262,12 @@ def save_voice(voice_name: str) -> None:
 
 def get_wake_word_enabled() -> bool:
     """Whether local wake-word gating is on (assistant sleeps until 'Hey Jarvis')."""
-    return load_api_keys().get("wake_word_enabled", False)
+    return cast(bool, load_api_keys().get("wake_word_enabled", False))
 
 
 def save_wake_word_enabled(enabled: bool) -> None:
     ensure_config_dir()
-    data: dict = {}
+    data: dict[str, Any] = {}
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -277,12 +278,12 @@ def save_wake_word_enabled(enabled: bool) -> None:
 
 
 def get_brief_enabled() -> bool:
-    return load_api_keys().get("morning_brief_enabled", True)
+    return cast(bool, load_api_keys().get("morning_brief_enabled", True))
 
 
 def save_brief_enabled(enabled: bool) -> None:
     ensure_config_dir()
-    data: dict = {}
+    data: dict[str, Any] = {}
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -299,14 +300,14 @@ def save_brief_enabled(enabled: bool) -> None:
 # both the factory setting and what an unresolvable saved device falls back to —
 # so unplugging a headset degrades to the built-in speakers instead of crashing.
 
-def _patch_config(**fields) -> None:
+def _patch_config(**fields: Any) -> None:
     """Read-modify-write one or more keys in api_keys.json.
 
     Every setter in this file open-coded this. Collapsing it here means a new
     setting is one line, and there is one place where a corrupt config file is
     handled instead of nine."""
     ensure_config_dir()
-    data: dict = {}
+    data: dict[str, Any] = {}
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -361,7 +362,7 @@ def save_openrouter_model(model: str) -> None:
 
 def get_plugin_enabled(plugin_name: str) -> bool:
     """Plugins are enabled by default the moment they're discovered (opt-out model)."""
-    return load_api_keys().get("plugins_enabled", {}).get(plugin_name, True)
+    return cast(bool, load_api_keys().get("plugins_enabled", {}).get(plugin_name, True))
 
 
 # ── Per-plugin settings ("tokens" / connection details) ───────────────────────
@@ -370,23 +371,23 @@ def get_plugin_enabled(plugin_name: str) -> bool:
 # drop-in model intact. Values live under plugin_config[<namespace>][<key>].
 # A namespace defaults to the plugin name, but a suite of plugins (e.g. the
 # printer control/watchdog/autoeject trio) can share ONE namespace.
-def get_plugin_config(namespace: str) -> dict:
+def get_plugin_config(namespace: str) -> dict[str, Any]:
     """All stored values for a namespace (empty dict if none set yet)."""
     cfg = load_api_keys().get("plugin_config")
     val = cfg.get(namespace) if isinstance(cfg, dict) else None
     return dict(val) if isinstance(val, dict) else {}
 
 
-def get_plugin_setting(namespace: str, key: str, default=None):
+def get_plugin_setting(namespace: str, key: str, default: Any = None) -> Any:
     """A single value from a namespace, or `default` if unset."""
     return get_plugin_config(namespace).get(key, default)
 
 
-def save_plugin_config(namespace: str, values: dict) -> None:
+def save_plugin_config(namespace: str, values: dict[str, Any]) -> None:
     """Merge `values` into a namespace's stored config (read-modify-write, like
     every other helper here). Only the provided keys are touched."""
     ensure_config_dir()
-    data: dict = {}
+    data: dict[str, Any] = {}
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -406,7 +407,7 @@ def save_plugin_config(namespace: str, values: dict) -> None:
 
 def save_plugin_enabled(plugin_name: str, enabled: bool) -> None:
     ensure_config_dir()
-    data: dict = {}
+    data: dict[str, Any] = {}
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
