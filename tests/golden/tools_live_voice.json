@@ -1,0 +1,245 @@
+[
+ {
+  "type": "function",
+  "name": "codebase",
+  "description": "Ground-truth, read-only inspection tool for workstation repositories and project trees. Allows keyword/regex search (action='search'), directory tree listing (action='tree'), reading files with exact line ranges (action='read'), locating files by glob (action='find'), inspecting functions/classes/traits symbols (action='outline'), building index snapshots (action='index'), and checking branch/dirty/commit status (action='status'). Strictly root-scoped and read-only.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "description": "The codebase action: 'search' (content search), 'tree' (directory tree), 'read' (read file or line range), 'find' (file glob search), 'outline' (symbol map of file or module), 'index' (build repo index), or 'status' (repo overview & freshness).",
+     "enum": [
+      "find",
+      "outline",
+      "read",
+      "search",
+      "status",
+      "tree"
+     ]
+    },
+    "root": {
+     "type": "string",
+     "description": "Optional repository root or project name (e.g. 'kurekizmo', 'nodaysidle-flowstate', or '~/dev/nodaysidle/kurekizmo')."
+    },
+    "path": {
+     "type": "string",
+     "description": "Specific file or subdirectory relative to root or as an absolute path within allowed roots."
+    },
+    "query": {
+     "type": "string",
+     "description": "Search keyword/regex when action='search', or file name glob pattern when action='find'."
+    },
+    "lines": {
+     "type": "string",
+     "description": "Line range when action='read' (e.g. '120-180', '50', or '100+'). Enforces safe reading."
+    },
+    "depth": {
+     "type": "integer",
+     "description": "Directory depth when action='tree' (default: 2, max: 6) or search depth when action='search'."
+    }
+   },
+   "required": [
+    "action"
+   ]
+  }
+ },
+ {
+  "type": "function",
+  "name": "manage_memory",
+  "description": "Store, recall or forget persistent facts, personal identity, user preferences, projects, relationships, or notes. Use action='remember' to save something about the user. Use action='recall' to search learned memory, reference facts, Hermes memories and the daily logs of past conversations (each past-conversation hit carries its date). Use action='forget' with the #id of a learned memory to withdraw it, keeping the reason. Pass replaces=<#id> to correct an earlier learned memory.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "description": "'remember' to save a new fact, 'recall' to search stored facts, or 'forget' to withdraw a memory by #id",
+     "enum": [
+      "recall"
+     ]
+    },
+    "category": {
+     "type": "string",
+     "description": "Category for remember: 'identity', 'preferences', 'projects', 'relationships', 'wishes', or 'notes'",
+     "enum": [
+      "identity",
+      "preferences",
+      "projects",
+      "relationships",
+      "wishes",
+      "notes"
+     ]
+    },
+    "key": {
+     "type": "string",
+     "description": "Short descriptor key (e.g. 'favorite_coffee', 'sister_name', 'current_project')"
+    },
+    "value": {
+     "type": "string",
+     "description": "The fact or detail to remember; for forget, why it is being withdrawn"
+    },
+    "replaces": {
+     "type": "integer",
+     "description": "For remember: the #id of an earlier learned memory this one corrects or replaces. For forget: the #id of the memory to withdraw"
+    },
+    "query": {
+     "type": "string",
+     "description": "For recall: several keywords and synonyms separated by spaces, e.g. 'phone apk android crash rotate'. Any keyword can match; more matches rank higher."
+    }
+   },
+   "required": [
+    "action"
+   ]
+  }
+ },
+ {
+  "type": "function",
+  "name": "process_sentinel",
+  "description": "Watch a long-running compile, build, test, or compute process (like cargo build, npm, python training, or make). When the process terminates, Kurek sends an alert and verbally speaks the completion time. Use action='watch' with a process name, command, or PID, or action='list'.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "description": "'watch' to start monitoring, 'list' to see active watchers, or 'cancel' to stop",
+     "enum": [
+      "list"
+     ]
+    },
+    "target": {
+     "type": "string",
+     "description": "Process name (e.g. 'cargo', 'npm', 'python', 'rustc') or numeric PID. Can be omitted for auto-detection."
+    },
+    "label": {
+     "type": "string",
+     "description": "Optional human-friendly description (e.g. 'Sonora Release Build', 'Model Training')"
+    }
+   },
+   "required": [
+    "action"
+   ]
+  }
+ },
+ {
+  "type": "function",
+  "name": "system_monitor",
+  "description": "Real-time hardware performance monitor and 5-minute sustained resource analyzer. Use when the user asks about CPU, RAM, GPU, temperature, system health, or resource bottlenecks.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "description": "status | set_threshold",
+     "enum": [
+      "status"
+     ]
+    },
+    "cpu_threshold": {
+     "type": "number",
+     "description": "Optional sustained CPU % threshold (e.g. 85.0)"
+    },
+    "ram_threshold": {
+     "type": "number",
+     "description": "Optional sustained RAM % threshold (e.g. 85.0)"
+    }
+   },
+   "required": [
+    "action"
+   ]
+  }
+ },
+ {
+  "type": "function",
+  "name": "vault_knowledge",
+  "description": "Interacts with the NODAYSIDLE knowledge vault (Obsidian llm-wiki). Allows searching project documentation, reading project notes (architecture, status, roadmaps, owner rules), listing active portfolio projects with their branches and releases, and capturing ideas into the vault inbox.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "description": "The vault action: 'list_projects' (overview of all active projects in the portfolio), 'read' (read a specific note by title or name), 'search' (keyword search across notes), or 'add_inbox' (capture an idea, task, or note into vault inbox).",
+     "enum": [
+      "list_projects",
+      "read",
+      "search"
+     ]
+    },
+    "note_name": {
+     "type": "string",
+     "description": "Name or slug of the note to read when action='read' (e.g. 'Kureksistant', 'Cascade-V3', 'Reverseuno', 'Nodaysidle-Ecosystem-Overview'). Case, spaces and hyphens do not matter."
+    },
+    "query": {
+     "type": "string",
+     "description": "Keywords or search term when action='search'."
+    },
+    "title": {
+     "type": "string",
+     "description": "Title when action='add_inbox'."
+    },
+    "content": {
+     "type": "string",
+     "description": "Content or details when action='add_inbox'."
+    }
+   },
+   "required": [
+    "action"
+   ]
+  }
+ },
+ {
+  "type": "function",
+  "name": "weather_report",
+  "description": "Gives the current weather report (and today's min/max, or tomorrow's forecast) for a city",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "city": {
+     "type": "string",
+     "description": "City name"
+    },
+    "time": {
+     "type": "string",
+     "description": "Optional: 'today' (default) or 'tomorrow'"
+    }
+   },
+   "required": [
+    "city"
+   ]
+  }
+ },
+ {
+  "type": "function",
+  "name": "web_search",
+  "description": "Searches the live web and news in real time. Use this whenever the user asks about current events, sports schedules (MotoGP, F1, football), start times, news, real-time facts, or anything requiring live internet data.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Search query keywords (e.g. 'motogp schedule today start time', 'current weather in Maribor', 'latest tech news')."
+    }
+   },
+   "required": [
+    "query"
+   ]
+  }
+ },
+ {
+  "type": "function",
+  "name": "workstation_radar",
+  "description": "Scans all repositories under ~/dev in parallel. Reports repositories with uncommitted changes, modified or untracked files, and unpushed commits ahead of upstream remotes.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "filter": {
+     "type": "string",
+     "description": "Report mode: 'actionable' (default, highlights only dirty or unpushed repos) or 'all'",
+     "enum": [
+      "actionable",
+      "all"
+     ]
+    }
+   }
+  }
+ }
+]

@@ -1,0 +1,671 @@
+[
+ {
+  "type": "function",
+  "function": {
+   "name": "browser_control",
+   "description": "Controls desktop browser GUI windows (navigating to websites, clicking elements, typing, filling forms, scrolling, taking screenshots). NOTE: Do NOT use this tool to find information, look up news, check schedules, or answer factual questions — ALWAYS use 'web_search' for searching and retrieving live web facts.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "go_to | search | click | type | scroll | fill_form | smart_click | smart_type | get_text | get_url | press | new_tab | close_tab | screenshot | back | forward | reload | switch | list_browsers | close | close_all"
+     },
+     "browser": {
+      "type": "string",
+      "description": "Target browser: chrome | edge | firefox | opera | operagx | brave | vivaldi | helium | safari. Omit to use the currently active browser."
+     },
+     "url": {
+      "type": "string",
+      "description": "URL for go_to / new_tab action"
+     },
+     "query": {
+      "type": "string",
+      "description": "Search query for search action"
+     },
+     "engine": {
+      "type": "string",
+      "description": "Search engine: google | bing | duckduckgo | yandex (default: google)"
+     },
+     "selector": {
+      "type": "string",
+      "description": "CSS selector for click/type"
+     },
+     "text": {
+      "type": "string",
+      "description": "Text to click or type"
+     },
+     "description": {
+      "type": "string",
+      "description": "Element description for smart_click/smart_type"
+     },
+     "direction": {
+      "type": "string",
+      "description": "up | down for scroll"
+     },
+     "amount": {
+      "type": "integer",
+      "description": "Scroll amount in pixels (default: 500)"
+     },
+     "key": {
+      "type": "string",
+      "description": "Key name for press action (e.g. Enter, Escape, F5)"
+     },
+     "path": {
+      "type": "string",
+      "description": "Save path for screenshot"
+     },
+     "incognito": {
+      "type": "boolean",
+      "description": "Open in private/incognito mode"
+     },
+     "clear_first": {
+      "type": "boolean",
+      "description": "Clear field before typing (default: true)"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "camera_watch",
+   "description": "Check the house entrance camera (Okno Vhod) live, mute/unmute car arrival notifications, or check camera watcher status. Use when the user asks 'check the entrance camera', 'is there a car outside?', 'who is at the door?', 'mute entrance alerts for an hour', or 'unmute camera alerts'.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "check",
+       "mute",
+       "unmute",
+       "status",
+       "test"
+      ],
+      "description": "check (live snapshot + description), mute, unmute, status, or test (send test alert to PC + phone)."
+     },
+     "minutes": {
+      "type": "number",
+      "description": "Minutes to mute alerts (for action='mute', default 60)."
+     },
+     "question": {
+      "type": "string",
+      "description": "Optional specific question about what is visible on the entrance camera."
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "codebase",
+   "description": "Ground-truth, read-only inspection tool for workstation repositories and project trees. Allows keyword/regex search (action='search'), directory tree listing (action='tree'), reading files with exact line ranges (action='read'), locating files by glob (action='find'), inspecting functions/classes/traits symbols (action='outline'), building index snapshots (action='index'), and checking branch/dirty/commit status (action='status'). Strictly root-scoped and read-only.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "The codebase action: 'search' (content search), 'tree' (directory tree), 'read' (read file or line range), 'find' (file glob search), 'outline' (symbol map of file or module), 'index' (build repo index), or 'status' (repo overview & freshness).",
+      "enum": [
+       "search",
+       "tree",
+       "read",
+       "find",
+       "outline",
+       "index",
+       "status"
+      ]
+     },
+     "root": {
+      "type": "string",
+      "description": "Optional repository root or project name (e.g. 'kurekizmo', 'nodaysidle-flowstate', or '~/dev/nodaysidle/kurekizmo')."
+     },
+     "path": {
+      "type": "string",
+      "description": "Specific file or subdirectory relative to root or as an absolute path within allowed roots."
+     },
+     "query": {
+      "type": "string",
+      "description": "Search keyword/regex when action='search', or file name glob pattern when action='find'."
+     },
+     "lines": {
+      "type": "string",
+      "description": "Line range when action='read' (e.g. '120-180', '50', or '100+'). Enforces safe reading."
+     },
+     "depth": {
+      "type": "integer",
+      "description": "Directory depth when action='tree' (default: 2, max: 6) or search depth when action='search'."
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "computer_control",
+   "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click | random_data | user_data"
+     },
+     "text": {
+      "type": "string",
+      "description": "Text to type or paste"
+     },
+     "x": {
+      "type": "integer",
+      "description": "X coordinate"
+     },
+     "y": {
+      "type": "integer",
+      "description": "Y coordinate"
+     },
+     "keys": {
+      "type": "string",
+      "description": "Key combination e.g. 'ctrl+c'"
+     },
+     "key": {
+      "type": "string",
+      "description": "Single key e.g. 'enter'"
+     },
+     "direction": {
+      "type": "string",
+      "description": "up | down | left | right"
+     },
+     "amount": {
+      "type": "integer",
+      "description": "Scroll amount (default: 3)"
+     },
+     "seconds": {
+      "type": "number",
+      "description": "Seconds to wait"
+     },
+     "title": {
+      "type": "string",
+      "description": "Window title for focus_window"
+     },
+     "description": {
+      "type": "string",
+      "description": "Element description for screen_find/screen_click"
+     },
+     "type": {
+      "type": "string",
+      "description": "Data type for random_data"
+     },
+     "field": {
+      "type": "string",
+      "description": "Field for user_data: name|email|city"
+     },
+     "clear_first": {
+      "type": "boolean",
+      "description": "Clear field before typing (default: true)"
+     },
+     "path": {
+      "type": "string",
+      "description": "Save path for screenshot"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "computer_settings",
+   "description": "Controls the computer: volume, brightness, window management, keyboard shortcuts, typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. Use for ANY single computer control command. restart, shutdown and toggle_wifi put a confirmation on the user's screen and do NOT happen until they press it — never claim they are done. Volume, brightness and dark mode can be reversed with the `undo` tool.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "The exact action. Prefer this over `description` — pick one of: volume_up | volume_down | volume_set | mute | brightness_up | brightness_down | sleep_display | pause_video | close_app | close_window | full_screen | minimize | maximize | snap_left | snap_right | switch_window | show_desktop | task_manager | focus_search | refresh_page | close_tab | new_tab | next_tab | prev_tab | go_back | go_forward | zoom_in | zoom_out | zoom_reset | find_on_page | scroll_up | scroll_down | scroll_top | scroll_bottom | page_up | page_down | copy | paste | cut | undo | redo | select_all | save | enter | escape | press_key | type_text | screenshot | lock_screen | open_settings | file_explorer | open_run | dark_mode | toggle_wifi | restart | shutdown"
+     },
+     "description": {
+      "type": "string",
+      "description": "Fallback only, when no action name above fits. Resolved locally — no extra model call."
+     },
+     "value": {
+      "type": "string",
+      "description": "Optional value: volume level 0-100, text to type, key name, etc."
+     }
+    },
+    "required": []
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "file_controller",
+   "description": "Manages files and folders: list, create, delete, move, copy, rename, read, write, find, disk usage.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"
+     },
+     "path": {
+      "type": "string",
+      "description": "File or folder path (e.g. 'kurek.md', 'downloads/handoffagent.md', 'desktop')"
+     },
+     "destination": {
+      "type": "string",
+      "description": "Destination path for move/copy"
+     },
+     "new_name": {
+      "type": "string",
+      "description": "New name for rename"
+     },
+     "content": {
+      "type": "string",
+      "description": "File content for create_file/write"
+     },
+     "append": {
+      "type": "boolean",
+      "description": "write only: true adds content to the end of the file instead of replacing it"
+     },
+     "name": {
+      "type": "string",
+      "description": "File name (e.g. 'kurek.md', 'handoffagent.md') especially if path is just a folder"
+     },
+     "extension": {
+      "type": "string",
+      "description": "File extension to search (e.g. .pdf)"
+     },
+     "count": {
+      "type": "integer",
+      "description": "Number of results for largest"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "manage_memory",
+   "description": "Store, recall or forget persistent facts, personal identity, user preferences, projects, relationships, or notes. Use action='remember' to save something about the user. Use action='recall' to search learned memory, reference facts, Hermes memories and the daily logs of past conversations (each past-conversation hit carries its date). Use action='forget' with the #id of a learned memory to withdraw it, keeping the reason. Pass replaces=<#id> to correct an earlier learned memory.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "'remember' to save a new fact, 'recall' to search stored facts, or 'forget' to withdraw a memory by #id",
+      "enum": [
+       "remember",
+       "recall",
+       "forget"
+      ]
+     },
+     "category": {
+      "type": "string",
+      "description": "Category for remember: 'identity', 'preferences', 'projects', 'relationships', 'wishes', or 'notes'",
+      "enum": [
+       "identity",
+       "preferences",
+       "projects",
+       "relationships",
+       "wishes",
+       "notes"
+      ]
+     },
+     "key": {
+      "type": "string",
+      "description": "Short descriptor key (e.g. 'favorite_coffee', 'sister_name', 'current_project')"
+     },
+     "value": {
+      "type": "string",
+      "description": "The fact or detail to remember; for forget, why it is being withdrawn"
+     },
+     "replaces": {
+      "type": "integer",
+      "description": "For remember: the #id of an earlier learned memory this one corrects or replaces. For forget: the #id of the memory to withdraw"
+     },
+     "query": {
+      "type": "string",
+      "description": "For recall: several keywords and synonyms separated by spaces, e.g. 'phone apk android crash rotate'. Any keyword can match; more matches rank higher."
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "open_app",
+   "description": "Opens any application on the computer. Use this whenever the user asks to open, launch, or start any app, website, or program. Always call this tool — never just say you opened it.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "app_name": {
+      "type": "string",
+      "description": "Exact name of the application (e.g. 'WhatsApp', 'Chrome', 'Spotify')"
+     }
+    },
+    "required": [
+     "app_name"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "process_sentinel",
+   "description": "Watch a long-running compile, build, test, or compute process (like cargo build, npm, python training, or make). When the process terminates, Kurek sends an alert and verbally speaks the completion time. Use action='watch' with a process name, command, or PID, or action='list'.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "'watch' to start monitoring, 'list' to see active watchers, or 'cancel' to stop",
+      "enum": [
+       "watch",
+       "list",
+       "cancel"
+      ]
+     },
+     "target": {
+      "type": "string",
+      "description": "Process name (e.g. 'cargo', 'npm', 'python', 'rustc') or numeric PID. Can be omitted for auto-detection."
+     },
+     "label": {
+      "type": "string",
+      "description": "Optional human-friendly description (e.g. 'Sonora Release Build', 'Model Training')"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "reminder",
+   "description": "Sets a timed reminder using Task Scheduler.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "date": {
+      "type": "string",
+      "description": "Date in YYYY-MM-DD format"
+     },
+     "time": {
+      "type": "string",
+      "description": "Time in HH:MM format (24h)"
+     },
+     "message": {
+      "type": "string",
+      "description": "Reminder message text"
+     }
+    },
+    "required": [
+     "date",
+     "time",
+     "message"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "run",
+   "description": "Sandboxed, auditable command runner for workstation inspection and build/test tasks. Permits allowlisted read-only commands (git status/diff/log, rg, ls, cat, find, stat, --version) and declared project build/test tools (cargo check/test/build/clippy, npm test, pnpm, pytest, make); build/test commands run repository code and wait for the user's yes/no confirmation. Destructive commands (rm, git push, git reset --hard, curl|sh) are strictly disallowed. Never interactive. All runs are strictly root-scoped, timeout-bounded, and recorded in an append-only audit log. How to call it: one purpose per call. Set cwd instead of starting with cd. Do not use echo as a separator; label results in your reply. Never chain an install with a command that needs it; run the install, check its exit code, then continue. Projects live in ~/dev/nodaysidle; ~/Projects is gone, never use it. The user's rules file (rules.toml) is read-only for you: you may read it, never change it. Check a path with one ls before looping over it, and say so when a command returns nothing. A refusal is final: do not retry the same target. Say in one sentence what was blocked and use another route (system_monitor for CPU temperature and load, file_controller for deleting files).",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "The run action: 'exec' or 'shell' (execute a command; allowlisted and root-scoped unless unrestricted mode is enabled), 'read' (inspect output of recent run), 'list' (list recent runs), or 'cancel' (terminate running process).",
+      "enum": [
+       "exec",
+       "shell",
+       "read",
+       "list",
+       "cancel"
+      ]
+     },
+     "cmd": {
+      "type": "string",
+      "description": "Command string to execute (e.g. 'git status', 'cargo check', 'pytest', 'npm test')."
+     },
+     "cwd": {
+      "type": "string",
+      "description": "Working directory path within allowed project roots (e.g. '~/dev/nodaysidle/kurekizmo')."
+     },
+     "timeout": {
+      "type": "integer",
+      "description": "Timeout in seconds (default: 30, max: 300)."
+     },
+     "run_id": {
+      "type": "string",
+      "description": "Run identifier when action='read' or action='cancel'."
+     },
+     "tail": {
+      "type": "integer",
+      "description": "Number of lines to tail when action='read'."
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "screen_vision",
+   "description": "Visual perception and monitor inspection tool. Screen-first rule: call action='inspect' FIRST—before reasoning or forming any hypothesis—whenever the user uses deictic phrases referring to their display ('this window', 'this error', 'on my screen', 'what am I looking at', 'look at this'), and after GUI actions to confirm the on-screen result. Use 'inspect' when asked what is on screen, to read text, diagnose errors, or review code. Use 'start_watch' when asked to continuously watch the screen till told to stop (e.g. 'watch the screen and tell me what you think'). Use 'stop_watch' when asked to stop watching the screen.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "inspect | start_watch | stop_watch | status"
+     },
+     "topic": {
+      "type": "string",
+      "description": "What to look for, inspect, or critique on the monitor (e.g. 'UI layout', 'compiler errors', 'active app')."
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "system_monitor",
+   "description": "Real-time hardware performance monitor and 5-minute sustained resource analyzer. Use when the user asks about CPU, RAM, GPU, temperature, system health, or resource bottlenecks.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "status | set_threshold"
+     },
+     "cpu_threshold": {
+      "type": "number",
+      "description": "Optional sustained CPU % threshold (e.g. 85.0)"
+     },
+     "ram_threshold": {
+      "type": "number",
+      "description": "Optional sustained RAM % threshold (e.g. 85.0)"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "vault_knowledge",
+   "description": "Interacts with the NODAYSIDLE knowledge vault (Obsidian llm-wiki). Allows searching project documentation, reading project notes (architecture, status, roadmaps, owner rules), listing active portfolio projects with their branches and releases, and capturing ideas into the vault inbox.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "description": "The vault action: 'list_projects' (overview of all active projects in the portfolio), 'read' (read a specific note by title or name), 'search' (keyword search across notes), or 'add_inbox' (capture an idea, task, or note into vault inbox).",
+      "enum": [
+       "list_projects",
+       "read",
+       "search",
+       "add_inbox"
+      ]
+     },
+     "note_name": {
+      "type": "string",
+      "description": "Name or slug of the note to read when action='read' (e.g. 'Kureksistant', 'Cascade-V3', 'Reverseuno', 'Nodaysidle-Ecosystem-Overview'). Case, spaces and hyphens do not matter."
+     },
+     "query": {
+      "type": "string",
+      "description": "Keywords or search term when action='search'."
+     },
+     "title": {
+      "type": "string",
+      "description": "Title when action='add_inbox'."
+     },
+     "content": {
+      "type": "string",
+      "description": "Content or details when action='add_inbox'."
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "weather_report",
+   "description": "Gives the current weather report (and today's min/max, or tomorrow's forecast) for a city",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "city": {
+      "type": "string",
+      "description": "City name"
+     },
+     "time": {
+      "type": "string",
+      "description": "Optional: 'today' (default) or 'tomorrow'"
+     }
+    },
+    "required": [
+     "city"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_search",
+   "description": "Searches the live web and news in real time. Use this whenever the user asks about current events, sports schedules (MotoGP, F1, football), start times, news, real-time facts, or anything requiring live internet data.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "Search query keywords (e.g. 'motogp schedule today start time', 'current weather in Maribor', 'latest tech news')."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "workstation_radar",
+   "description": "Scans all repositories under ~/dev in parallel. Reports repositories with uncommitted changes, modified or untracked files, and unpushed commits ahead of upstream remotes.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "filter": {
+      "type": "string",
+      "description": "Report mode: 'actionable' (default, highlights only dirty or unpushed repos) or 'all'",
+      "enum": [
+       "actionable",
+       "all"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "load_tools",
+   "description": "Some rarely used tools are not loaded. Call this with the names you need; they become callable right after. Available: code_helper: Writes, edits, explains, runs, or builds code files.; desktop_control: Controls the desktop: wallpaper, organize, clean, list, stats.; dev_agent: Builds complete multi-file projects from scratch: plans, writes files, installs deps, opens VSCode, runs and fixes error; draft_to_clipboard: Formats dictated text into conventional commit messages, GitHub PR descriptions, issue reports, docstrings, or markdown ; dream_tool: Executes the Muse Memory nightly dream and reflection cycle.; file_processor: Processes any file that the user has uploaded or dropped onto the interface.; flight_finder: Searches Google Flights and speaks the best options.; game_updater: THE ONLY tool for ANY Steam or Epic Games request.; manage_clipboard: Wayland/macOS clipboard manager with persistent storage and pinning.; send_message: Sends a text message via WhatsApp, Telegram, or other messaging platform.; youtube_video: Controls YouTube.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "names": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "code_helper",
+        "desktop_control",
+        "dev_agent",
+        "draft_to_clipboard",
+        "dream_tool",
+        "file_processor",
+        "flight_finder",
+        "game_updater",
+        "manage_clipboard",
+        "send_message",
+        "youtube_video"
+       ]
+      }
+     }
+    },
+    "required": [
+     "names"
+    ]
+   }
+  }
+ }
+]
