@@ -187,6 +187,7 @@ step ledger ledger_check
 
 # 5. the repo's prose rules (scripts/lint_rules.py): nothing new beyond the committed baseline
 step lint_rules "$PYTHON" scripts/lint_rules.py --strict
+step ruff_ratchet "$PYTHON" scripts/ruff_ratchet.py --strict
 
 # 6. the mypy ratchet. CI is the gate; here it runs only where mypy is already installed
 # (verify.sh runs under a temporary HOME and must not download anything or touch the venv).
