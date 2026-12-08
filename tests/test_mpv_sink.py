@@ -164,7 +164,7 @@ def test_slow_reply_from_running_mpv_does_not_start_a_second(monkeypatch: Any, t
 
     def probe(self: Any, timeout: float = 0.15) -> bool:
         probes.append(timeout)
-        return timeout >= 1.0
+        return timeout >= 3.0
 
     monkeypatch.setattr(mpv_sink.MpvPipeWireSink, "_is_socket_alive", probe)
 
@@ -172,7 +172,7 @@ def test_slow_reply_from_running_mpv_does_not_start_a_second(monkeypatch: Any, t
     assert spawned == [], "a running mpv that answers slowly must not be replaced"
     assert sink._proc is running
     assert running.terminated is False
-    assert probes == [0.15, 1.0]
+    assert probes == [0.15, 3.0]
 
 
 def test_stuck_mpv_is_stopped_before_a_new_one_starts(monkeypatch: Any, tmp_path: Any) -> None:

@@ -65,8 +65,11 @@ class MpvPipeWireSink:
 
             if self._proc is not None and self._proc.poll() is None:
                 # Our own mpv is still running: a slow answer is not a dead mpv.
-                # Never start a second player next to it (the "double voice").
-                if self._is_socket_alive(timeout=1.0):
+                # Under CPU load (whisper) it can take a while to reply, and
+                # killing it would cut speech mid-sentence, so give it 3 s: an
+                # mpv silent that long is hung and plays nothing. Never start a
+                # second player next to it (the "double voice").
+                if self._is_socket_alive(timeout=3.0):
                     return True
                 print("[MpvSink] mpv did not answer; restarting it")
                 self._stop_proc()
