@@ -128,10 +128,9 @@ def draft_to_clipboard(parameters: dict, **kwargs) -> str:
     # Also register in clipboard manager history for pinning/recall
     try:
         from actions.clipboard_tool import ClipboardStore
-        store = ClipboardStore()
-        store.add_item(formatted, source="draft_tool", pinned=True, title=f"Draft: {kind}")
-    except Exception:
-        pass
+        ClipboardStore().add_clip(formatted, pinned=True, title=f"Draft: {kind}")
+    except Exception as e:
+        print(f"[Draft] Could not save the draft to clipboard history: {e}", flush=True)
 
     # Desktop Notification
     try:
