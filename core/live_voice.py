@@ -87,7 +87,7 @@ def instructions(with_tools: bool = False) -> str:
         )
     base = (
         f"You are Kurek, {owner} personal assistant, talking live by voice from their phone. "
-        f"{ability}Answer in short, natural spoken sentences. Never lie; if you are not sure, say so."
+        f"{ability}Answer in natural spoken sentences. Never lie; if you are not sure, say so."
     )
     rules = prompt_block()
     return f"{base}\n\n{rules}" if rules else base

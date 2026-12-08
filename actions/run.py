@@ -1747,7 +1747,7 @@ _HABITS = (
     "Projects live in ~/dev/nodaysidle; ~/Projects is gone, never use it. "
     "The user's rules file (rules.toml) is read-only for you: you may read it, never change it. "
     "Check a path with one ls before looping over it, and say so when a command returns nothing. "
-    "A refusal is final: do not retry the same target. Say in one sentence what was blocked and use another route "
+    "A refusal is final: do not retry the same target. Say what was blocked and use another route "
     "(system_monitor for CPU temperature and load, file_controller for deleting files)."
 )
 

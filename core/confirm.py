@@ -114,7 +114,7 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     _log(f"SYS: Awaiting confirmation — {title}")
     return (
         f"[CONFIRMATION_PENDING] A confirmation is waiting for: {title}. "
-        f"Say ONE short sentence asking the user to answer "
+        f"Ask the user to answer "
         f"yes or no before you do it. Do not claim it is done."
     )
 

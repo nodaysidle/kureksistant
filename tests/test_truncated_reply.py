@@ -75,6 +75,7 @@ class _FixedClock(daemon.datetime):
 
 
 def test_daemon_says_a_cut_answer_is_incomplete(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(daemon, "MAX_CONTINUATIONS", 0)  # continuing disabled: the notice path itself
     notice = daemon.TRUNCATED_NOTICES["length"]
     engine, events, cut_seen = _turn(
         monkeypatch, tmp_path, {"type": "done", "full_content": "Part one.", "truncated": "length"}
