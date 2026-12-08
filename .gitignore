@@ -79,7 +79,11 @@ rules_eval.json
 llm_ab.json
 
 # === AI Coding Agent Security & Command Cache Guardrails ===
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/rules/
+!.claude/skills/
+!.claude/hooks/
 .claude.json
 .claude_settings.json
 .approved-commands
