@@ -438,7 +438,7 @@ class _BrowserSession:
                 self._context = await engine_obj.launch_persistent_context(jarvis, **kwargs)
 
             self._page = await self._adopt_page()
-            print(f"[Browser] ✅ Firefox launched")
+            print("[Browser] ✅ Firefox launched")
             return
 
         if engine_name == "webkit":
@@ -453,7 +453,7 @@ class _BrowserSession:
             }
             self._context = await engine_obj.launch_persistent_context(safari_profile, **kwargs)
             self._page = await self._adopt_page()
-            print(f"[Browser] ✅ Safari launched")
+            print("[Browser] ✅ Safari launched")
             return
 
         profile = _real_profile_dir(self.browser_name)

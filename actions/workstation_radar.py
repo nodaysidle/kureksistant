@@ -72,9 +72,6 @@ def _check_single_repo(repo_path: Path) -> dict | None:
 
 
 def workstation_radar(parameters: dict | None = None, **kwargs) -> str:
-    params = parameters or {}
-    filter_mode = params.get("filter", "actionable").lower()  # 'actionable' (dirty/unpushed) or 'all'
-
     repo_dirs: list[Path] = []
     for root in WORKSPACE_ROOTS:
         if not root.exists() or not root.is_dir():

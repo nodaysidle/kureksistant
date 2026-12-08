@@ -548,7 +548,7 @@ def _action_search(target_dir: Path, query: str, depth: int | None = None) -> st
         try:
             out, err, outcome, rc = _run_rg_capped(cmd, timeout=12)
             if outcome == "timeout":
-                return f"Search timed out after 12s. Narrow query or specify a subpath."
+                return "Search timed out after 12s. Narrow query or specify a subpath."
             raw_out = out.strip()
             if outcome == "capped":
                 search_capped = True
@@ -600,7 +600,7 @@ def _action_search(target_dir: Path, query: str, depth: int | None = None) -> st
             lines = cleaned
             if not lines:
                 return f"No matches found for '{query_str}' in {target_dir.name}."
-        except Exception as e:
+        except Exception:
             lines = []
     else:
         # Fallback pure Python search
@@ -1029,7 +1029,7 @@ def _action_outline(target: Path) -> str:
                             outlines.append(f"    ... and {len(syms)-20} more symbols")
                         files_scanned += 1
                         if files_scanned >= 20:
-                            outlines.append(f"\n[Truncated: showing first 20 source files in module.]")
+                            outlines.append("\n[Truncated: showing first 20 source files in module.]")
                             return "\n".join(outlines)
 
         if len(outlines) == 1:

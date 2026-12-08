@@ -66,7 +66,7 @@ def _format_draft(text: str, kind: str, title: str | None = None) -> str:
             header_subject = header_subject[0].lower() + header_subject[1:]
 
         formatted = f"{prefix}: {header_subject}\n\n"
-        body_lines = [line.strip("- •* ") for line in raw.splitlines() if line.strip()]
+        body_lines = [line.strip("- •* ") for line in raw.splitlines() if line.strip()]  # noqa: B005 (a character set, on purpose)
         if len(body_lines) > 1:
             formatted += "\n".join(f"- {l}" for l in body_lines[1:]) + "\n"
         else:
