@@ -39,25 +39,40 @@ class MpvPipeWireSink:
         self._lock = threading.Lock()
         self._chunk_counter = 0
 
-    def _is_socket_alive(self) -> bool:
+    def _is_socket_alive(self, timeout: float = 0.15) -> bool:
+        """True when mpv answers on its socket. mpv sends event lines to every
+        client, so the reply is found by its request_id, not by position."""
         if not self.sock_path.exists():
             return False
         try:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(0.15)
-            s.connect(str(self.sock_path))
-            cmd = json.dumps({"command": ["get_property", "idle-active"]}).encode() + b"\n"
-            s.sendall(cmd)
-            resp = s.recv(1024)
-            s.close()
-            return b"idle-active" in resp or b"success" in resp
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(timeout)
+                s.connect(str(self.sock_path))
+                s.sendall(json.dumps({"command": ["get_property", "idle-active"], "request_id": 1}).encode() + b"\n")
+                with s.makefile("rb") as replies:
+                    for _ in range(20):  # bounded: a burst of events may come first
+                        msg = json.loads(replies.readline())
+                        if msg.get("request_id") == 1:
+                            return msg.get("error") == "success"
         except Exception:
             return False
+        return False
 
     def ensure_running(self) -> bool:
         with self._lock:
             if self._is_socket_alive():
                 return True
+
+            if self._proc is not None and self._proc.poll() is None:
+                # Our own mpv is still running: a slow answer is not a dead mpv.
+                # Under CPU load (whisper) it can take a while to reply, and
+                # killing it would cut speech mid-sentence, so give it 3 s: an
+                # mpv silent that long is hung and plays nothing. Never start a
+                # second player next to it (the "double voice").
+                if self._is_socket_alive(timeout=3.0):
+                    return True
+                print("[MpvSink] mpv did not answer; restarting it")
+                self._stop_proc()
 
             # Reap a previous mpv that has already exited so dead Popen objects
             # (and their zombies) don't accumulate across restarts.
@@ -211,6 +226,22 @@ class MpvPipeWireSink:
         """Check if mpv is currently playing audio."""
         return self._get_property("idle-active") is False
 
+    def _stop_proc(self) -> None:
+        """Terminate (then kill) the mpv this sink started, and forget it."""
+        proc = self._proc
+        if proc is None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        self._proc = None
+
     def shutdown(self):
         """Shut down the background mpv process and remove its socket.
 
@@ -219,16 +250,7 @@ class MpvPipeWireSink:
         """
         if self._proc is not None:
             self._send_command(["quit"], ensure=False)
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=2)
-            except Exception:
-                try:
-                    self._proc.kill()
-                    self._proc.wait(timeout=2)
-                except Exception:
-                    pass
-            self._proc = None
+            self._stop_proc()
 
         # Remove the socket we own so the next start is clean.
         try:

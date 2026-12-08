@@ -11,6 +11,9 @@ These tests are hermetic: no real mpv binary, no real Unix sockets.
 """
 from __future__ import annotations
 
+import json
+import socket
+import threading
 from typing import Any
 
 from core import mpv_sink
@@ -63,7 +66,7 @@ def _patch_mpv(monkeypatch: Any) -> list[_FakeProc]:
     monkeypatch.setattr(
         mpv_sink.MpvPipeWireSink,
         "_is_socket_alive",
-        lambda self: bool(spawned),
+        lambda self, timeout=0.15: bool(spawned),
     )
     return spawned
 
@@ -149,3 +152,108 @@ def test_already_exited_process_is_reaped_before_respawn(monkeypatch: Any, tmp_p
     assert len(spawned) == 1
 
     sink.shutdown()
+
+
+def test_slow_reply_from_running_mpv_does_not_start_a_second(monkeypatch: Any, tmp_path: Any) -> None:
+    """A slow answer to the quick probe must not start a second mpv (the double voice)."""
+    spawned = _patch_mpv(monkeypatch)
+    sink = mpv_sink.MpvPipeWireSink(sock_path=tmp_path / "kurek_mpv.sock")
+    running = _FakeProc(["mpv"])
+    sink._proc = running
+    probes: list[float] = []
+
+    def probe(self: Any, timeout: float = 0.15) -> bool:
+        probes.append(timeout)
+        return timeout >= 3.0
+
+    monkeypatch.setattr(mpv_sink.MpvPipeWireSink, "_is_socket_alive", probe)
+
+    assert sink.ensure_running() is True
+    assert spawned == [], "a running mpv that answers slowly must not be replaced"
+    assert sink._proc is running
+    assert running.terminated is False
+    assert probes == [0.15, 3.0]
+
+
+def test_stuck_mpv_is_stopped_before_a_new_one_starts(monkeypatch: Any, tmp_path: Any) -> None:
+    spawned = _patch_mpv(monkeypatch)
+    sink = mpv_sink.MpvPipeWireSink(sock_path=tmp_path / "kurek_mpv.sock")
+    stuck = _FakeProc(["mpv"])
+    sink._proc = stuck
+    answers = {"on": False}
+
+    def probe(self: Any, timeout: float = 0.15) -> bool:
+        return answers["on"]
+
+    monkeypatch.setattr(mpv_sink.MpvPipeWireSink, "_is_socket_alive", probe)
+    real_popen = mpv_sink.subprocess.Popen
+
+    def popen_then_answer(cmd: list[str], **kwargs: Any) -> _FakeProc:
+        answers["on"] = True  # the new mpv comes up and answers
+        return real_popen(cmd, **kwargs)
+
+    monkeypatch.setattr(mpv_sink.subprocess, "Popen", popen_then_answer)
+
+    assert sink.ensure_running() is True
+    assert stuck.terminated is True, "the old mpv must be stopped before another starts"
+    assert len(spawned) == 1
+    assert sink._proc is spawned[0]
+    assert sink._proc is not stuck
+
+    sink.shutdown()
+
+
+def _serve_once(server: socket.socket, replies: list[bytes], pause: float = 0.0) -> threading.Thread:
+    def run() -> None:
+        conn, _ = server.accept()
+        with conn:
+            conn.recv(1024)
+            for i, line in enumerate(replies):
+                if i and pause:
+                    threading.Event().wait(pause)
+                conn.sendall(line)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+def _unix_server(path: Any) -> socket.socket:
+    assert len(str(path)) < 100, "unix socket path too long for the test"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(1)
+    server.settimeout(5)
+    return server
+
+
+def test_probe_reads_past_event_lines(tmp_path: Any) -> None:
+    """mpv sends event lines to every client; the probe must find its reply by request_id."""
+    sock = tmp_path / "p.sock"
+    server = _unix_server(sock)
+    try:
+        t = _serve_once(
+            server,
+            [
+                b'{"event":"start-file"}\n',
+                json.dumps({"data": True, "request_id": 1, "error": "success"}).encode() + b"\n",
+            ],
+            pause=0.05,
+        )
+        sink = mpv_sink.MpvPipeWireSink(sock_path=sock)
+        assert sink._is_socket_alive() is True
+        t.join(timeout=5)
+    finally:
+        server.close()
+
+
+def test_probe_false_on_error_reply(tmp_path: Any) -> None:
+    sock = tmp_path / "p.sock"
+    server = _unix_server(sock)
+    try:
+        t = _serve_once(server, [b'{"request_id":1,"error":"property unavailable"}\n'])
+        sink = mpv_sink.MpvPipeWireSink(sock_path=sock)
+        assert sink._is_socket_alive() is False
+        t.join(timeout=5)
+    finally:
+        server.close()
