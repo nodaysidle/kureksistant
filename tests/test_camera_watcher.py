@@ -730,3 +730,107 @@ def test_load_camera_config_and_tool_actions(tmp_path: Path):
         assert "Okno Vhod" in out_status
         out_unmute = camera_watch({"action": "unmute"})
         assert "Unmuted" in out_unmute
+
+
+def test_active_window_slovenia_boundaries_and_dst():
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from core.camera_watcher import is_within_active_window, seconds_until_active_window
+
+    lj = ZoneInfo("Europe/Ljubljana")
+    cfg = CameraConfig(
+        enabled=True,
+        rtsp_url="rtsp://x/1",
+        active_start="08:00",
+        active_end="17:00",
+        active_timezone="Europe/Ljubljana",
+    )
+
+    # Exact local boundary checks in CET (winter)
+    assert not is_within_active_window(cfg, datetime(2026, 12, 6, 7, 59, 59, tzinfo=lj))
+    assert is_within_active_window(cfg, datetime(2026, 12, 6, 8, 0, 0, tzinfo=lj))
+    assert is_within_active_window(cfg, datetime(2026, 12, 6, 16, 59, 59, tzinfo=lj))
+    assert not is_within_active_window(cfg, datetime(2026, 12, 6, 17, 0, 0, tzinfo=lj))
+    assert not is_within_active_window(cfg, datetime(2026, 12, 6, 0, 10, 0, tzinfo=lj))
+
+    # UTC -> Europe/Ljubljana DST handling: CET (UTC+1) vs CEST (UTC+2)
+    assert not is_within_active_window(cfg, datetime(2026, 1, 15, 6, 59, 59, tzinfo=timezone.utc))
+    assert is_within_active_window(cfg, datetime(2026, 1, 15, 7, 0, 0, tzinfo=timezone.utc))
+    assert not is_within_active_window(cfg, datetime(2026, 1, 15, 16, 0, 0, tzinfo=timezone.utc))
+
+    assert not is_within_active_window(cfg, datetime(2026, 7, 15, 5, 59, 59, tzinfo=timezone.utc))
+    assert is_within_active_window(cfg, datetime(2026, 7, 15, 6, 0, 0, tzinfo=timezone.utc))
+    assert is_within_active_window(cfg, datetime(2026, 7, 15, 14, 59, 59, tzinfo=timezone.utc))
+    assert not is_within_active_window(cfg, datetime(2026, 7, 15, 15, 0, 0, tzinfo=timezone.utc))
+
+    # Sleep calculation caps at max_sleep and wakes precisely near 08:00
+    assert seconds_until_active_window(cfg, datetime(2026, 12, 6, 0, 10, 0, tzinfo=lj), max_sleep=30.0) == 30.0
+    near_open = seconds_until_active_window(cfg, datetime(2026, 12, 6, 7, 59, 50, tzinfo=lj), max_sleep=30.0)
+    assert 9.5 <= near_open <= 10.5
+    assert seconds_until_active_window(cfg, datetime(2026, 12, 6, 12, 0, 0, tzinfo=lj)) == 0.0
+
+
+def test_active_window_wraparound_and_unset():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from core.camera_watcher import is_within_active_window
+
+    lj = ZoneInfo("Europe/Ljubljana")
+    night_cfg = CameraConfig(
+        enabled=True,
+        rtsp_url="rtsp://x/1",
+        active_start="22:00",
+        active_end="06:00",
+        active_timezone="Europe/Ljubljana",
+    )
+    assert not is_within_active_window(night_cfg, datetime(2026, 12, 6, 21, 59, 59, tzinfo=lj))
+    assert is_within_active_window(night_cfg, datetime(2026, 12, 6, 22, 0, 0, tzinfo=lj))
+    assert is_within_active_window(night_cfg, datetime(2026, 12, 6, 2, 30, 0, tzinfo=lj))
+    assert is_within_active_window(night_cfg, datetime(2026, 12, 6, 5, 59, 59, tzinfo=lj))
+    assert not is_within_active_window(night_cfg, datetime(2026, 12, 6, 6, 0, 0, tzinfo=lj))
+
+    always_cfg = CameraConfig(enabled=True, rtsp_url="rtsp://x/1")
+    assert is_within_active_window(always_cfg, datetime(2026, 12, 6, 3, 0, 0, tzinfo=lj))
+
+
+def test_run_loop_sleeps_outside_window_and_releases_session(tmp_path: Path):
+    cfg_file = tmp_path / "camera.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "name": "Okno Vhod",
+                "rtsp_url": "rtsp://x/1",
+                "active_start": "08:00",
+                "active_end": "17:00",
+                "active_timezone": "Europe/Ljubljana",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_camera_config(cfg_file)
+    assert cfg is not None
+    assert cfg.active_start == "08:00"
+    assert cfg.active_end == "17:00"
+    assert cfg.active_timezone == "Europe/Ljubljana"
+
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    watcher._session = object()  # simulate previously loaded ONNX session
+
+    def stop_on_wait(_timeout=None):
+        watcher._stop_event.set()
+        return True
+
+    with (
+        patch("core.camera_watcher.is_within_active_window", return_value=False),
+        patch.object(watcher, "_ensure_session") as ensure_mock,
+        patch("core.camera_watcher.capture_rtsp_frame") as capture_mock,
+        patch.object(watcher._stop_event, "wait", side_effect=stop_on_wait),
+    ):
+        watcher._run_loop()
+
+    assert ensure_mock.call_count == 0
+    assert capture_mock.call_count == 0
+    assert watcher._session is None

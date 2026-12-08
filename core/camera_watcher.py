@@ -25,9 +25,10 @@ import time
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 from PIL import Image
@@ -86,6 +87,93 @@ class CameraConfig:
     vision_verify: bool = False
     speak_on_pc: bool = True
     model_path: str = str(DEFAULT_MODEL_PATH)
+    active_start: str | None = None
+    active_end: str | None = None
+    active_timezone: str = "Europe/Ljubljana"
+
+
+def _parse_hhmm(raw: str | None) -> tuple[int, int, int] | None:
+    """Parse 'HH:MM' or 'HH:MM:SS' into (hour, minute, second), or None if unset/invalid."""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    parts = s.split(":")
+    if len(parts) not in (2, 3):
+        return None
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+        second = int(parts[2]) if len(parts) == 3 else 0
+    except ValueError:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+        return None
+    return (hour, minute, second)
+
+
+def _resolve_timezone(tz_name: str | None) -> ZoneInfo:
+    name = (tz_name or "").strip() or "Europe/Ljubljana"
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("Europe/Ljubljana")
+
+
+def _to_local_dt(tz: ZoneInfo, now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(tz)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=tz)
+    return now.astimezone(tz)
+
+
+def is_within_active_window(cfg: CameraConfig | None, now: datetime | None = None) -> bool:
+    """True when `now` falls in [active_start, active_end) in `cfg.active_timezone`.
+
+    Supports both daytime ranges (e.g. 08:00-17:00) and overnight wrap-around
+    ranges (e.g. 22:00-06:00). When either bound is unset/invalid, returns True.
+    """
+    if cfg is None:
+        return True
+    start_hms = _parse_hhmm(cfg.active_start)
+    end_hms = _parse_hhmm(cfg.active_end)
+    if start_hms is None or end_hms is None:
+        return True
+    start_sec = start_hms[0] * 3600 + start_hms[1] * 60 + start_hms[2]
+    end_sec = end_hms[0] * 3600 + end_hms[1] * 60 + end_hms[2]
+    if start_sec == end_sec:
+        return True
+    tz = _resolve_timezone(cfg.active_timezone)
+    local_dt = _to_local_dt(tz, now)
+    cur_sec = local_dt.hour * 3600 + local_dt.minute * 60 + local_dt.second
+    if start_sec < end_sec:
+        return start_sec <= cur_sec < end_sec
+    return cur_sec >= start_sec or cur_sec < end_sec
+
+
+def seconds_until_active_window(
+    cfg: CameraConfig | None,
+    now: datetime | None = None,
+    max_sleep: float = 30.0,
+) -> float:
+    """Seconds to sleep before re-checking/entering the active window, capped at `max_sleep`."""
+    if cfg is None or is_within_active_window(cfg, now):
+        return 0.0
+    start_hms = _parse_hhmm(cfg.active_start)
+    if start_hms is None:
+        return 0.0
+    tz = _resolve_timezone(cfg.active_timezone)
+    local_dt = _to_local_dt(tz, now)
+    target_time = dtime(start_hms[0], start_hms[1], start_hms[2])
+    candidate = datetime.combine(local_dt.date(), target_time, tzinfo=tz)
+    if candidate.timestamp() <= local_dt.timestamp():
+        candidate = datetime.combine(
+            local_dt.date() + timedelta(days=1), target_time, tzinfo=tz
+        )
+    delta = candidate.timestamp() - local_dt.timestamp()
+    return min(max_sleep, max(0.5, delta))
 
 
 def get_camera_config_path() -> Path:
@@ -169,6 +257,17 @@ def load_camera_config(path: Path | None = None) -> CameraConfig | None:
         model_path=str(
             Path(str(raw.get("model_path", DEFAULT_MODEL_PATH))).expanduser()
         ),
+        active_start=(
+            str(raw["active_start"]).strip()
+            if raw.get("active_start") not in (None, "")
+            else None
+        ),
+        active_end=(
+            str(raw["active_end"]).strip()
+            if raw.get("active_end") not in (None, "")
+            else None
+        ),
+        active_timezone=str(raw.get("active_timezone") or "Europe/Ljubljana").strip(),
     )
 
 
@@ -705,8 +804,13 @@ class CameraWatcher:
             return None
         import onnxruntime as ort
 
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 2
+        opts.inter_op_num_threads = 1
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
         self._session = ort.InferenceSession(
-            str(model_file), providers=["CPUExecutionProvider"]
+            str(model_file), sess_options=opts, providers=["CPUExecutionProvider"]
         )
         return self._session
 
@@ -723,9 +827,14 @@ class CameraWatcher:
                 target=self._run_loop, name="kurek-camera-watcher", daemon=True
             )
             self._thread.start()
+            schedule_note = (
+                f", schedule={self.config.active_start}-{self.config.active_end} {self.config.active_timezone}"
+                if self.config.active_start and self.config.active_end
+                else ""
+            )
             print(
                 f"[CameraWatcher] Started watching '{self.config.name}' "
-                f"(poll={self.config.poll_seconds}s, conf={self.config.confidence})",
+                f"(poll={self.config.poll_seconds}s, conf={self.config.confidence}{schedule_note})",
                 flush=True,
             )
             return True
@@ -764,6 +873,12 @@ class CameraWatcher:
             return {
                 "configured": self.config is not None and bool(self.config.rtsp_url),
                 "running": self.is_running(),
+                "in_active_window": is_within_active_window(self.config),
+                "active_window": (
+                    f"{self.config.active_start}-{self.config.active_end} {self.config.active_timezone}"
+                    if self.config and self.config.active_start and self.config.active_end
+                    else None
+                ),
                 "camera": self.config.name if self.config else "",
                 "muted": muted_rem > 0,
                 "muted_seconds_remaining": muted_rem,
@@ -1163,11 +1278,32 @@ class CameraWatcher:
                 print(f"[CameraWatcher] TTS announce error: {exc}", flush=True)
 
     def _run_loop(self) -> None:
+        was_active: bool | None = None
         while not self._stop_event.is_set():
             cfg = self.config
             if cfg is None or not cfg.rtsp_url:
                 self._stop_event.wait(5.0)
                 continue
+            if not is_within_active_window(cfg):
+                if was_active is not False:
+                    print(
+                        f"[CameraWatcher] Outside active window "
+                        f"({cfg.active_start}-{cfg.active_end} {cfg.active_timezone}); "
+                        f"sleeping until next window.",
+                        flush=True,
+                    )
+                    self._session = None
+                    was_active = False
+                self._stop_event.wait(seconds_until_active_window(cfg, max_sleep=30.0))
+                continue
+            if was_active is False:
+                print(
+                    f"[CameraWatcher] Entered active window "
+                    f"({cfg.active_start}-{cfg.active_end} {cfg.active_timezone}); "
+                    f"resuming watch.",
+                    flush=True,
+                )
+            was_active = True
             t0 = time.monotonic()
             try:
                 sess = self._ensure_session()
