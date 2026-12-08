@@ -1,255 +1,255 @@
 # requirements.lock — exact pins for the Kurek runtime dependency closure.
-# Generated from requirements.txt, constrained to the versions in the owner's
-# working .venv (Python 3.12, x86_64 Linux):
-#   uv pip freeze > /tmp/venv.txt   # drop the tenacity line (see below)
-#   uv pip compile requirements.txt -c /tmp/venv.txt --python-version 3.12 \
-#       --python-platform x86_64-manylinux_2_28 --no-header -o requirements.lock
-# Only deviation from the .venv: tenacity 9.1.4 (venv has 9.2.1, which violates
-# google-genai's `tenacity<9.2.0` pin).
+# Python 3.12, x86_64 Linux (CI runs ubuntu-24.04). To refresh, compile into a temp file with the
+# current pins as constraints, then replace everything below this header with that file:
+#   uv pip compile requirements.txt -c requirements.lock --python-version 3.12 \
+#       --python-platform x86_64-manylinux_2_28 --no-header -o requirements.lock.new
+# Add --upgrade to move the pins forward. CI installs this file together with requirements-dev.txt.
+# History: first generated against the owner's working .venv, except tenacity 9.1.4 (the venv has
+# 9.2.1, which violates google-genai's `tenacity<9.2.0` pin).
 annotated-types==0.8.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pydantic
 anyio==4.15.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   google-genai
     #   httpx
     #   httpx2
     #   typesafe-sdk
 av==19.0.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   faster-whisper
 certifi==2026.7.22
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   httpcore
     #   httpx
     #   requests
 cffi==2.1.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   cryptography
     #   sounddevice
 charset-normalizer==3.5.2
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   requests
 click==8.5.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   ddgs
     #   huggingface-hub
 cryptography==50.0.2
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   google-auth
 ctranslate2==4.8.2
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   faster-whisper
 ddgs==9.16.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 distro==1.9.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   google-genai
 faster-whisper==1.2.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 filelock==4.0.9
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   huggingface-hub
 flatbuffers==25.12.19
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   onnxruntime
 fsspec==2026.9.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   huggingface-hub
 google-auth==2.59.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   google-genai
 google-genai==2.27.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 greenlet==3.5.6
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   playwright
 h11==0.16.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   httpcore
     #   httpcore2
 hf-xet==1.6.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   huggingface-hub
 httpcore==1.0.9
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   httpx
 httpcore2==2.13.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   httpx2
 httpx==0.28.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   google-genai
     #   huggingface-hub
 httpx2==2.13.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   typesafe-sdk
 huggingface-hub==1.33.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   faster-whisper
     #   tokenizers
 idna==3.20
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   anyio
     #   httpx
     #   httpx2
     #   requests
 lxml==6.1.3
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   ddgs
 mouseinfo==0.1.3
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pyautogui
 numpy==2.5.3
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
     #   ctranslate2
     #   onnxruntime
 onnxruntime==1.30.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   faster-whisper
 packaging==26.3
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   huggingface-hub
     #   onnxruntime
     #   typesafe-sdk
 pillow==12.3.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 playwright==1.63.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 primp==2.0.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   ddgs
 protobuf==7.36.2
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   onnxruntime
 psutil==7.2.2
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 pyasn1==0.6.4
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pyasn1-modules
 pyasn1-modules==0.4.2
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   google-auth
 pyautogui==0.9.54
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 pycparser==3.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   cffi
 pydantic==2.14.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   google-genai
     #   typesafe-sdk
 pydantic-core==2.50.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pydantic
     #   typesafe-sdk
 pyee==13.0.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   playwright
 pygetwindow==0.0.9
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pyautogui
 pymsgbox==2.0.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pyautogui
 pyperclip==1.11.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
     #   mouseinfo
 pyrect==0.2.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pygetwindow
 pyscreeze==1.0.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pyautogui
 python3-xlib==0.15
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   mouseinfo
     #   pyautogui
 pytweening==1.2.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pyautogui
 pyyaml==6.0.3
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
     #   ctranslate2
     #   huggingface-hub
 requests==2.34.2
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
     #   google-auth
     #   google-genai
 send2trash==2.1.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 sniffio==1.3.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   google-genai
 sounddevice==0.5.6
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 tenacity==9.1.4
     # via
@@ -257,26 +257,26 @@ tenacity==9.1.4
     #   typesafe-sdk
 tokenizers==0.23.2
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   faster-whisper
 tqdm==4.70.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   faster-whisper
     #   huggingface-hub
 truststore==0.10.5
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   httpcore2
     #   httpx2
     #   typesafe-sdk
 typesafe-sdk==0.7.5
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
 typing-extensions==4.16.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   anyio
     #   google-genai
     #   httpx2
@@ -288,14 +288,14 @@ typing-extensions==4.16.0
     #   typing-inspection
 typing-inspection==0.4.4
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   pydantic
 urllib3==2.8.0
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   requests
 websockets==16.1.1
     # via
-    #   -c /tmp/claude-1000/-home-arch-dev-nodaysidle-kurekizmo/f4e4748e-33be-461f-b3ad-7b789a59f37f/scratchpad/venv.txt
+    #   -c requirements.lock
     #   -r requirements.txt
     #   google-genai
