@@ -15,7 +15,7 @@ extend-exclude = ["dist", "android", ".trail", ".claude"]
 # Blind excepts (BLE001, S110, S112) and `global` (PLW0603) are not selected here: they are counted
 # per file by scripts/ruff_ratchet.py against scripts/ruff_baseline.json, so only NEW ones fail.
 # Considered and rejected: E/W (line length noise), I, UP, SIM (style), PLW1510, S603/S607 (a tool
-# that runs commands). See plans/017-ruff-ratchet.md.
+# that runs commands).
 select = ["E9", "F", "B"]
 ignore = ["B905"]
 
