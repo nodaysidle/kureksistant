@@ -19,16 +19,30 @@ ignore = []
 quote-style = "double"
 indent-style = "space"
 
-# --- Added by polishpy: tool.mypy ---
-# NOT enforced: CI does not run mypy. Aspirational strict settings for local use.
+# Types: `python scripts/mypy_ratchet.py` runs mypy and compares with scripts/mypy_baseline.json
+# (only NEW errors fail). The overrides below are the strict zone: memory/ and the policy modules
+# are held to strict settings and can never be baselined. Keep STRICT_PATHS in
+# scripts/mypy_ratchet.py in step with the module list here.
 [tool.mypy]
-python_version = "3.10"
-strict = true
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
+python_version = "3.12"
 ignore_missing_imports = true
-# --- End polishpy: tool.mypy ---
+warn_unused_configs = true
+files = ["kurek_daemon.py", "actions", "core", "memory", "config", "scripts"]
+
+[[tool.mypy.overrides]]
+module = ["memory.*", "core.rules", "core.proposals", "core.claim_gate"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_calls = true
+disallow_untyped_decorators = true
+disallow_any_generics = true
+disallow_subclassing_any = true
+check_untyped_defs = true
+warn_return_any = true
+strict_equality = true
+no_implicit_optional = true
+warn_unused_ignores = true
+warn_redundant_casts = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
