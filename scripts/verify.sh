@@ -185,6 +185,9 @@ PY
 }
 step ledger ledger_check
 
+# 5. the repo's prose rules (scripts/lint_rules.py): nothing new beyond the committed baseline
+step lint_rules "$PYTHON" scripts/lint_rules.py --strict
+
 RESULT=$([ $ok = 1 ] && echo PASS || echo FAIL)
 LABEL="sha=$SHA"
 [ "$WORKTREE" = 1 ] && LABEL="sha=$SHA (working tree on $(git -C "$REPO_ROOT" rev-parse --short "$BASE_SHA"))"
