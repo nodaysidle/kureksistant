@@ -2,6 +2,7 @@
 read-only; recall over the daily logs is ranked and safe against FTS syntax."""
 from __future__ import annotations
 
+import ast
 import os
 import re
 import sqlite3
@@ -137,8 +138,61 @@ def test_jev_triage_proposes_and_never_writes_the_ledger(tmp_path, monkeypatch):
     assert "Ghostty" in props.read_text()
 
 
+_LEDGER_WRITERS = {"append", "retract"}
+
+
+def _dotted(node: ast.AST) -> str:
+    """'a.b.c' for a Name/Attribute chain, '' for anything else."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else ""
+
+
+def _ledger_write_sites(source: str) -> list[str]:
+    """Every way the source can call memory.ledger.append/retract, whatever the import alias."""
+    tree = ast.parse(source)
+    names: set[str] = set()   # dotted names that refer to the ledger module
+    sites: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for a in node.names:
+                if mod == "memory" and a.name == "ledger":
+                    names.add(a.asname or "ledger")
+                elif mod == "memory.ledger" and (a.name in _LEDGER_WRITERS or a.name == "*"):
+                    sites.append(f"line {node.lineno}: from memory.ledger import {a.name}")
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "memory.ledger":
+                    names.add(a.asname or "memory.ledger")
+        elif isinstance(node, ast.Constant) and node.value == "memory.ledger":
+            sites.append(f"line {node.lineno}: dynamic import of memory.ledger")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in _LEDGER_WRITERS and _dotted(node.value) in names:
+            sites.append(f"line {node.lineno}: {_dotted(node.value)}.{node.attr}")
+    return sites
+
+
 def test_daemon_never_writes_the_ledger():
-    assert "ledger.append" not in (ROOT / "kurek_daemon.py").read_text()
+    assert _ledger_write_sites((ROOT / "kurek_daemon.py").read_text()) == []
+
+
+@pytest.mark.parametrize("source", [
+    "from memory import ledger\nledger.append('fact', 'x', 's')\n",
+    "from memory import ledger as L\nL.append('fact', 'x', 's')\n",
+    "import memory.ledger as led\nled.retract(1, 'r', 's')\n",
+    "import memory.ledger\nmemory.ledger.append('fact', 'x', 's')\n",
+    "from memory.ledger import append as add\n",
+    "import importlib\nimportlib.import_module('memory.ledger')\n",
+])
+def test_ledger_write_detector_sees_aliased_writers(source):
+    assert _ledger_write_sites(source)
+
+
+def test_ledger_write_detector_ignores_reads_and_list_appends():
+    assert _ledger_write_sites("from memory import ledger\nledger.active()\nxs = []\nxs.append(1)\n") == []
 
 
 # -- recall over the daily logs --------------------------------------------
