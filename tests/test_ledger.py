@@ -5,7 +5,7 @@ import pytest
 
 from actions import memory_tool
 from memory import ledger, reference
-from memory.ledger import LedgerError, append
+from memory.ledger import LedgerError, append, retract
 
 
 @pytest.fixture
@@ -49,6 +49,46 @@ def test_same_key_supersedes_the_active_row(db: Path) -> None:
 def test_resaving_active_text_is_idempotent(db: Path) -> None:
     assert append("fact", "likes tea", "s1", db_path=db) == append("fact", "likes  tea", "s2", db_path=db)
     assert len(ledger.active(db)) == 1
+
+
+def _texts(db: Path) -> list[str]:
+    return [r["text"] for r in ledger.active(db) if r["kind"] != "retract"]
+
+
+def test_correction_to_existing_text_retires_the_replaced_row(db: Path) -> None:
+    tea = append("fact", "drink: tea", "s", db_path=db)
+    coffee = append("fact", "beverage: coffee", "s", db_path=db)
+    assert append("fact", "drink: tea", "s", supersedes=coffee, db_path=db) == tea
+    assert _texts(db) == ["drink: tea"]
+    assert "coffee" not in ledger.prompt_block(10_000, db)
+
+
+def test_same_key_save_of_existing_text_retires_the_keyed_row(db: Path) -> None:
+    tea = append("fact", "drink: tea", "s", db_path=db)
+    append("fact", "drink: coffee", "s", key="drink", db_path=db)
+    assert append("fact", "drink: tea", "s", key="drink", db_path=db) == tea
+    assert _texts(db) == ["drink: tea"]
+
+
+def test_retrying_a_correction_is_idempotent(db: Path) -> None:
+    coffee = append("fact", "drink: coffee", "s", db_path=db)
+    tea = append("fact", "drink: tea", "s", supersedes=coffee, db_path=db)
+    assert append("fact", "drink: tea", "s", supersedes=coffee, db_path=db) == tea
+    assert _texts(db) == ["drink: tea"]
+
+
+def test_forget_reason_does_not_block_a_new_memory(db: Path) -> None:
+    cat = append("fact", "pet: cat", "s", key="pet", db_path=db)
+    gone = retract(cat, "pet: dog", "s", db_path=db)
+    dog = append("fact", "pet: dog", "s", key="pet", db_path=db)
+    assert dog != gone
+    assert "pet: dog" in ledger.prompt_block(10_000, db)
+
+
+def test_replacing_a_missing_row_is_refused_even_for_existing_text(db: Path) -> None:
+    append("fact", "drink: tea", "s", db_path=db)
+    with pytest.raises(LedgerError, match="#99"):
+        append("fact", "drink: tea", "s", supersedes=99, db_path=db)
 
 
 def test_replacing_a_missing_row_is_refused(db: Path) -> None:

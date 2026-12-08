@@ -81,8 +81,9 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
            db_path: Path | None = None) -> int:
     """Add a row and return its id.
 
-    Re-saving text that is already active returns the existing id. A row with the
-    same key as an active one supersedes it unless `supersedes` names another."""
+    A row with the same key as an active one supersedes it unless `supersedes` names
+    another. Re-saving text that is already active returns the existing id, and the
+    row it was meant to replace is still retired (a retract row "same as #id")."""
     text, source = " ".join(str(text).split()), " ".join(str(source).split())
     if not text or not source:
         raise LedgerError("text and source are both required")
@@ -92,19 +93,35 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
         conn = _connect(db_path)
         try:
             conn.execute("BEGIN IMMEDIATE")
-            dup = conn.execute(f"SELECT id FROM ({_ACTIVE}) WHERE text = ?", (text,)).fetchone()
-            if dup:
-                conn.execute("COMMIT")
-                return dup["id"]
+            # The row this save replaces: an explicit `supersedes`, else the active row with the same key.
+            target = None
+            replaced = False
             if supersedes is not None:
                 if not conn.execute("SELECT 1 FROM ledger WHERE id = ?", (supersedes,)).fetchone():
                     raise LedgerError(f"no memory #{supersedes} to replace")
-                if conn.execute("SELECT 1 FROM ledger WHERE supersedes = ?", (supersedes,)).fetchone():
-                    raise LedgerError(f"memory #{supersedes} was already replaced or forgotten")
+                replaced = conn.execute("SELECT 1 FROM ledger WHERE supersedes = ?",
+                                        (supersedes,)).fetchone() is not None
+                target = None if replaced else supersedes
             elif key:
-                prev = conn.execute(f"SELECT id FROM ({_ACTIVE}) WHERE key = ? ORDER BY id DESC",
-                                    (key,)).fetchone()
-                supersedes = prev["id"] if prev else None
+                prev = conn.execute(f"SELECT id FROM ({_ACTIVE}) WHERE key = ? AND kind != 'retract' "
+                                    "ORDER BY id DESC", (key,)).fetchone()
+                target = prev["id"] if prev else None
+            # Same text already active (retract rows hold a reason, not a memory: never a match).
+            dup = conn.execute(f"SELECT id FROM ({_ACTIVE}) WHERE text = ? AND kind != 'retract'",
+                               (text,)).fetchone()
+            if dup:
+                if target is not None and target != dup["id"]:
+                    # The correction must still land: retire the replaced row, keep the existing text.
+                    conn.execute(
+                        "INSERT INTO ledger (ts, kind, key, text, heard, source, supersedes) VALUES (?,?,?,?,?,?,?)",
+                        (datetime.now().isoformat(timespec="seconds"), "retract", None,
+                         f"same as #{dup['id']}", None, source, target),
+                    )
+                conn.execute("COMMIT")
+                return dup["id"]
+            if replaced:
+                raise LedgerError(f"memory #{supersedes} was already replaced or forgotten")
+            supersedes = target
             cur = conn.execute(
                 "INSERT INTO ledger (ts, kind, key, text, heard, source, supersedes) VALUES (?,?,?,?,?,?,?)",
                 (datetime.now().isoformat(timespec="seconds"), kind, key, text, heard, source, supersedes),
