@@ -26,10 +26,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install runtime + dev Python deps
+      - name: Install runtime + dev Python deps (exact pins from requirements.lock)
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          # requirements.lock pins the whole runtime closure; requirements-dev.txt adds exactly
+          # pinned dev tools. One resolve, so a conflict between the two fails right here.
+          pip install -r requirements.lock -r requirements-dev.txt
+
+      - name: Installed packages match requirements.lock
+        run: |
+          pip freeze --all | tr 'A-Z_' 'a-z-' | sort > "$RUNNER_TEMP/installed.txt"
+          grep -E '^[A-Za-z0-9_.-]+==' requirements.lock | tr 'A-Z_' 'a-z-' | sort > "$RUNNER_TEMP/locked.txt"
+          DIFF=$(comm -13 "$RUNNER_TEMP/installed.txt" "$RUNNER_TEMP/locked.txt")
+          if [ -n "$DIFF" ]; then
+            echo "::error::installed packages differ from requirements.lock (these lock pins are missing or at another version):"
+            echo "$DIFF"
+            exit 1
+          fi
 
       - name: Ruff (rule set lives in pyproject.toml [tool.ruff.lint])
         run: ruff check .
