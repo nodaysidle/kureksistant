@@ -70,6 +70,14 @@ class ActionRegistry:
     def names(self) -> set[str]:
         return set(self._actions.keys())
 
+    def loaded(self) -> dict[str, str]:
+        """Action file name -> tool name, for every action that loaded."""
+        return {rec.file: rec.name for rec in self._all_records if rec.valid}
+
+    def rejected(self) -> list[tuple[str, str]]:
+        """(file name, reason) for every action file that tried to load and did not."""
+        return [(rec.file, rec.error) for rec in self._all_records if not rec.valid]
+
     # -- called by kurek_daemon.py for each tool call --
     def run(self, name: str, parameters: dict, ctx: dict | None = None, timeout: float = 120.0) -> str:
         rec = self._actions.get(name)
@@ -235,5 +243,5 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
 
     registry = ActionRegistry(valid, logger)
     registry._all_records = all_records
-    logger(f"Action discovery complete: {len(valid)} active.")
+    logger(f"Action discovery complete: {len(valid)} active, {len(all_records) - len(valid)} rejected.")
     return registry
