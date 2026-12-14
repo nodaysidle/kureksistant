@@ -14,6 +14,16 @@
 
 <p align="center"><img src="docs/assets/demo.gif" width="900" alt="Kureksistant demo: typed reminder via Super+Shift+K, then voice fullscreen command"></p>
 
+## The film
+
+Kurek introducing himself, in his own words. 33 seconds: one eye, no smile, no captions, no music.
+
+<p align="center"><a href="https://kureksistant.vercel.app/#film"><img src="docs/assets/showcase-poster.png" width="900" alt="Kurek showcase film: the lime AV monogram on a dark ground. Click to watch."></a></p>
+
+> I am Kurek. I run on this machine, not in a cloud. I open your apps. I read your files. I run your shell. I search, when a search will answer, instead of guessing. I do not invent a file path, a source, or a result. I do not say a thing is done when it is only planned. I do not apologize in place of doing it. **Proof. Not promises.**
+
+Watch it on the [showcase site](https://kureksistant.vercel.app/#film), or [download the MP4](docs/assets/kurek_showcase_v2.mp4).
+
 ## Try it
 
 - "Make this window fullscreen."
