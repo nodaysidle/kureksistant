@@ -11,7 +11,7 @@ numpy
 sounddevice
 faster-whisper
 
-# HTTP clients for DeepSeek / xAI / OpenRouter / Deepgram
+# HTTP clients for DeepSeek / OpenRouter / Deepgram
 requests
 
 # websockets: required by google-genai (Gemini tools)

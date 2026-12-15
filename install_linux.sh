@@ -125,7 +125,8 @@ echo "📝 Wrote install path → $CONFIG_HOME/kurek/install_path"
 
 if [ ! -f "$DIR/.env" ] && [ -f "$DIR/.env.example" ]; then
     cp "$DIR/.env.example" "$DIR/.env"
-    echo "⚠️  Created default .env from .env.example. Add your API keys before starting."
+    chmod 600 "$DIR/.env"
+    echo "⚠️  Created default .env from .env.example (mode 600). Add your API keys before starting."
 fi
 
 # Never touch config/api_keys.json or memory stores.
