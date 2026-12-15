@@ -114,7 +114,14 @@ print("yes" if isinstance(d, dict) and (d.get(k) or d.get(k.lower())) else "no")
 check_key() {
     # check_key NAME required|optional HINT
     local name="$1" level="$2" hint="$3"
-    if [ -n "${ENV_VALS[$name]:-}" ]; then
+    local val="${ENV_VALS[$name]:-}"
+    if [ -n "$val" ] && is_placeholder_key "$val"; then
+        if [ "$level" = required ]; then
+            doc_fail "$name is still the .env.example placeholder" "$hint"
+        else
+            doc_warn "$name is still the .env.example placeholder (optional)" "$hint"
+        fi
+    elif [ -n "$val" ]; then
         doc_ok "$name set in .env"
     elif [ "$(json_key_present "$name")" = yes ]; then
         doc_ok "$name set in config/api_keys.json"
@@ -123,6 +130,16 @@ check_key() {
     else
         doc_warn "$name not set (optional)" "$hint"
     fi
+}
+
+# True when a value is an untouched .env.example placeholder, not a real key.
+is_placeholder_key() {
+    local v
+    v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$v" in
+        *your*|*placeholder*|*changeme*|*replace*|*example*|*todo*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 check_bin() {
@@ -182,7 +199,7 @@ run_doctor() {
         doc_fail ".env missing" "cp $DIR/.env.example $env_file && chmod 600 $env_file, then add keys"
     fi
     check_key DEEPSEEK_API_KEY required "LLM brain: set DEEPSEEK_API_KEY in .env (platform.deepseek.com)"
-    check_key GEMINI_API_KEY required "Gemini-backed tools (web search, screen vision): set GEMINI_API_KEY"
+    check_key GEMINI_API_KEY optional "Gemini-backed tools (web search, screen vision) degrade without it; local fallback still works: set GEMINI_API_KEY"
     check_key OPENROUTER_API_KEY required "Grok voice (x.ai's voice, served by OpenRouter) and Decision-1 auto screen-context; without it speech falls back to Gemini, then spd-say. Sends prompt text to OpenRouter"
     check_key DEEPGRAM_API_KEY optional "cloud STT; local faster-whisper is used without it"
     check_key TYPESAFE_API_KEY optional "Jev memory triage / screen-context fallback"
