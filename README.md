@@ -5,7 +5,7 @@
   <p>Middle-click, say what you want, and Kurek acts on your desktop — windows, files, reminders, web search, cameras and small chores.</p>
 
   <p>
-    <a href="https://github.com/nodaysidle/kureksistant/releases/tag/v0.2.6"><img src="https://img.shields.io/badge/release-v0.2.6-4c8c6b?style=flat-square" alt="Release v0.2.6"></a>
+    <a href="https://github.com/nodaysidle/kureksistant/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/release-v0.3.0-4c8c6b?style=flat-square" alt="Release v0.3.0"></a>
     <img src="https://img.shields.io/badge/Linux-Arch%20%2F%20Omarchy%20%2F%20Hyprland-1793D1?style=flat-square&logo=arch-linux&logoColor=white" alt="Arch / Omarchy / Hyprland">
     <img src="https://img.shields.io/badge/telemetry-none-4c8c6b?style=flat-square" alt="No telemetry">
     <img src="https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey?style=flat-square" alt="CC BY-NC 4.0">
