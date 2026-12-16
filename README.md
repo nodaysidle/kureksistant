@@ -37,17 +37,20 @@ Or type instead of speaking: `SUPER + SHIFT + K`, type the command, press Enter.
 
 Arch-family systems with Hyprland on Wayland. Omarchy is the setup the installer targets.
 
+First install downloads about 150 MB (Playwright's Chromium plus Python wheels). In the fresh-install test on 2026-12-15 that took under a minute on a fast connection; slower networks will take minutes.
+
 ```bash
 git clone https://github.com/nodaysidle/kureksistant.git
 cd kureksistant
 ./install_linux.sh
 # add your keys to .env (created from .env.example)
+systemctl --user restart kurek.service   # the installer started it before your keys existed
 kurek doctor
 ```
 
 Then add the Hyprland bindings from [docs/INSTALL.md](docs/INSTALL.md) and reload Hyprland. Middle-click starts listening; a second middle-click stops and sends.
 
-Keys for the default setup: `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY`. Recommended: `GEMINI_API_KEY` for screen and camera vision. Optional: `DEEPGRAM_API_KEY` for cloud speech-to-text. Kurek holds no x.ai account and there is no `XAI_API_KEY`: the voice is x.ai's Grok voice Altair, served by OpenRouter. Without cloud keys, speech recognition runs locally and speech output falls back to `spd-say`.
+Keys for the default setup: `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY`. Recommended: `GEMINI_API_KEY` for screen and camera vision. Optional: `DEEPGRAM_API_KEY` for cloud speech-to-text. Kurek holds no x.ai account and there is no `XAI_API_KEY`: the voice is x.ai's Grok voice Altair, served by OpenRouter. Speech recognition and speech output have local fallbacks (faster-whisper, `spd-say`); reasoning always needs your DeepSeek key.
 
 Requirements: PipeWire, `mpv`, `grim`, `wl-clipboard`, `libnotify`, `gcc`, Python 3.10+, a microphone. The installer checks for these.
 
