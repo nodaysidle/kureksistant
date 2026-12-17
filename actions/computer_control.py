@@ -11,7 +11,7 @@ import random
 from pathlib import Path
 
 from actions import _wtype
-from actions._hypr import hypr_dispatch
+from actions._hypr import active_window_info, hypr_dispatch, list_clients, window_matches
 
 try:
     import pyautogui
@@ -461,6 +461,193 @@ def _screen_find(description: str) -> tuple[int, int] | None:
 
     return None
 
+_FOCUS_GUARDED_ACTIONS = frozenset({
+    "type", "smart_type", "click", "left_click", "double_click", "right_click",
+    "hotkey", "press", "clear_field", "paste",
+})
+
+
+def _format_window_tag(info: dict | None) -> str:
+    if not info:
+        return "none"
+    cls = info.get("class") or info.get("initialClass") or "?"
+    title = info.get("title") or "?"
+    ws = info.get("workspace")
+    ws_part = f" ws={ws}" if ws is not None else ""
+    return f"{cls} ('{title}'{ws_part})"
+
+
+def _verify_os_note(expected_window: str = "") -> str:
+    """Fast local OS check via Hyprland metadata to avoid redundant vision turns."""
+    info = active_window_info()
+    if info is None:
+        return "[verify_os: unavailable]"
+    tag = _format_window_tag(info)
+    if expected_window and not window_matches(info, expected_window):
+        return f"[verify_mismatch: expected='{expected_window}' active={tag}]"
+    return f"[verify_os: active={tag}]"
+
+
+def _window_state_summary() -> str:
+    """Return active Hyprland window and open windows without capturing pixels."""
+    info = active_window_info()
+    active_line = f"Active: {_format_window_tag(info)}"
+    clients = list_clients()
+    if not clients:
+        return active_line
+    lines = [active_line, "Open windows:"]
+    for c in clients[:25]:
+        cls = c.get("class") or c.get("initialClass") or "?"
+        title = c.get("title") or "?"
+        ws = (c.get("workspace") or {}).get("id")
+        lines.append(f"- {cls}: '{title}' (ws {ws})")
+    return "\n".join(lines)
+
+
+def _execute_single_action(action: str, params: dict) -> str:
+    """Execute one primitive computer_control action."""
+    if action == "type":
+        return _type(params.get("text", ""))
+
+    if action == "smart_type":
+        return _smart_type(
+            params.get("text", ""),
+            clear_first=params.get("clear_first", True),
+        )
+
+    if action in ("click", "left_click"):
+        return _click(params.get("x"), params.get("y"), "left", 1)
+
+    if action == "double_click":
+        return _click(params.get("x"), params.get("y"), "left", 2)
+
+    if action == "right_click":
+        return _click(params.get("x"), params.get("y"), "right", 1)
+
+    if action == "move":
+        return _move(int(params.get("x", 0)), int(params.get("y", 0)))
+
+    if action == "drag":
+        return _drag(
+            int(params.get("x1", 0)), int(params.get("y1", 0)),
+            int(params.get("x2", 0)), int(params.get("y2", 0)),
+        )
+
+    if action == "hotkey":
+        raw = params.get("keys", "")
+        keys = [k.strip() for k in raw.split("+")] if isinstance(raw, str) else raw
+        return _hotkey(*keys)
+
+    if action == "press":
+        return _press(params.get("key", "enter"))
+
+    if action == "scroll":
+        return _scroll(
+            direction=params.get("direction", "down"),
+            amount=int(params.get("amount", 3)),
+        )
+
+    if action == "copy":
+        return _clipboard_get()
+
+    if action == "paste":
+        return _clipboard_paste(params.get("text", ""))
+
+    if action == "screenshot":
+        return _screenshot(params.get("path"))
+
+    if action == "screen_find":
+        coords = _screen_find(params.get("description", ""))
+        return f"{coords[0]},{coords[1]}" if coords else "NOT_FOUND"
+
+    if action == "screen_click":
+        desc = params.get("description", "")
+        coords = _screen_find(desc)
+        if coords:
+            time.sleep(0.2)
+            _click(x=coords[0], y=coords[1])
+            return f"Clicked '{desc}' at {coords}"
+        return f"Element not found on screen: '{desc}'"
+
+    if action == "wait":
+        secs = min(float(params.get("seconds", 1.0)), 30.0)
+        time.sleep(secs)
+        return f"Waited {secs}s"
+
+    if action == "clear_field":
+        return _clear_field()
+
+    if action == "focus_window":
+        return _focus_window(params.get("title", ""))
+
+    if action == "window_state":
+        return _window_state_summary()
+
+    if action == "random_data":
+        dt = params.get("type", "name")
+        result = _random_data(dt)
+        print(f"[ComputerControl] 🎲 random {dt} → {result}")
+        return result
+
+    if action == "user_data":
+        field = str(params.get("field") or "name").strip()
+        profile = _user_profile()
+        value = profile.get(field.lower(), "")
+        if not value:
+            # Never invent personal data: a random email typed into a real form is worse than asking.
+            print(f"[ComputerControl] ⚠️ No '{field}' in memory")
+            return f"No {field} in memory."
+        return value
+
+    return f"Unknown action: '{action}'"
+
+
+def _run_sequence(steps: list, expected_window: str = "", guard_focus: bool = True) -> str:
+    """Run multiple GUI steps in one turn, aborting if window focus shifts unexpectedly."""
+    if not isinstance(steps, list) or not steps:
+        return "sequence requires a non-empty 'steps' list."
+
+    results: list[str] = []
+    pinned_address = ""
+    if guard_focus and not expected_window:
+        initial = active_window_info()
+        if initial:
+            pinned_address = initial.get("address", "")
+
+    for idx, raw_step in enumerate(steps, start=1):
+        if not isinstance(raw_step, dict):
+            return f"Sequence aborted at step {idx}: step must be an object."
+        step_action = str(raw_step.get("action", "")).lower().strip()
+        if not step_action or step_action == "sequence":
+            return f"Sequence aborted at step {idx}: invalid or nested action '{step_action}'."
+
+        if guard_focus and step_action in _FOCUS_GUARDED_ACTIONS:
+            current = active_window_info()
+            if expected_window and current and not window_matches(current, expected_window):
+                return (
+                    f"Sequence aborted at step {idx} ({step_action}): focus changed; "
+                    f"expected '{expected_window}', active={_format_window_tag(current)}. "
+                    f"Completed={results}"
+                )
+            if not expected_window and pinned_address and current and current.get("address") != pinned_address:
+                return (
+                    f"Sequence aborted at step {idx} ({step_action}): active window shifted to "
+                    f"{_format_window_tag(current)}. Completed={results}"
+                )
+
+        out = _execute_single_action(step_action, raw_step)
+        results.append(f"{idx}:{step_action} -> {out}")
+
+        if step_action == "focus_window":
+            if "did not accept" in out or "Could not find" in out:
+                return f"Sequence aborted at step {idx} (focus_window): {out}"
+            refreshed = active_window_info()
+            if refreshed and guard_focus and not expected_window:
+                pinned_address = refreshed.get("address", "")
+
+    return " | ".join(results) + f" {_verify_os_note(expected_window)}"
+
+
 def computer_control(
     parameters: dict,
     response=None,
@@ -471,21 +658,25 @@ def computer_control(
     Dispatch table for all computer control actions.
 
     parameters keys (all optional unless noted):
-      action        : (required) one of the actions listed below
-      text          : text to type or paste
-      x, y          : screen coordinates
-      button        : 'left' | 'right' (default: left)
-      keys          : hotkey string, e.g. 'ctrl+c'
-      key           : single key name, e.g. 'enter'
-      direction     : 'up' | 'down' | 'left' | 'right'
-      amount        : scroll amount (default: 3)
-      seconds       : wait duration
-      title         : window title fragment for focus_window
-      description   : natural-language element description for screen_find/click
-      type          : data type for random_data
-      field         : memory field name for user_data
-      clear_first   : bool, clear field before typing (default: true)
-      path          : save path for screenshot (must be inside home dir)
+      action          : (required) one of the actions listed below
+      text            : text to type or paste
+      x, y            : screen coordinates
+      button          : 'left' | 'right' (default: left)
+      keys            : hotkey string, e.g. 'ctrl+c'
+      key             : single key name, e.g. 'enter'
+      direction       : 'up' | 'down' | 'left' | 'right'
+      amount          : scroll amount (default: 3)
+      seconds         : wait duration
+      title           : window title fragment for focus_window
+      description     : natural-language element description for screen_find/click
+      type            : data type for random_data
+      field           : memory field name for user_data
+      clear_first     : bool, clear field before typing (default: true)
+      path            : save path for screenshot (must be inside home dir)
+      steps           : list of action dicts for 'sequence'
+      expected_window : expected window class/title for focus guard or verify_os
+      guard_focus     : bool, abort sequence if active window shifts (default: true)
+      verify_os       : bool, append local Hyprland state after action
 
     Actions:
       type          — type text at cursor
@@ -504,6 +695,8 @@ def computer_control(
       wait          — sleep N seconds
       clear_field   — select-all + delete
       focus_window  — bring window to foreground
+      window_state  — read active window + open windows locally (no vision call)
+      sequence      — run guarded multi-step actions in one turn
       screen_find   — AI element finder (returns x,y)
       screen_click  — AI element finder + click
       random_data   — generate fake form data
@@ -521,99 +714,18 @@ def computer_control(
     print(f"[ComputerControl] ▶ {action}  {params}")
 
     try:
-
-        if action == "type":
-            return _type(params.get("text", ""))
-
-        if action == "smart_type":
-            return _smart_type(
-                params.get("text", ""),
-                clear_first=params.get("clear_first", True),
+        if action == "sequence":
+            return _run_sequence(
+                params.get("steps") or [],
+                expected_window=str(params.get("expected_window") or ""),
+                guard_focus=bool(params.get("guard_focus", True)),
             )
 
-        if action in ("click", "left_click"):
-            return _click(params.get("x"), params.get("y"), "left", 1)
-
-        if action == "double_click":
-            return _click(params.get("x"), params.get("y"), "left", 2)
-
-        if action == "right_click":
-            return _click(params.get("x"), params.get("y"), "right", 1)
-
-        if action == "move":
-            return _move(int(params.get("x", 0)), int(params.get("y", 0)))
-
-        if action == "drag":
-            return _drag(
-                int(params.get("x1", 0)), int(params.get("y1", 0)),
-                int(params.get("x2", 0)), int(params.get("y2", 0)),
-            )
-
-        if action == "hotkey":
-            raw  = params.get("keys", "")
-            keys = [k.strip() for k in raw.split("+")] if isinstance(raw, str) else raw
-            return _hotkey(*keys)
-
-        if action == "press":
-            return _press(params.get("key", "enter"))
-
-        if action == "scroll":
-            return _scroll(
-                direction=params.get("direction", "down"),
-                amount=int(params.get("amount", 3)),
-            )
-
-        if action == "copy":
-            return _clipboard_get()
-
-        if action == "paste":
-            return _clipboard_paste(params.get("text", ""))
-
-        if action == "screenshot":
-            return _screenshot(params.get("path"))
-
-        if action == "screen_find":
-            coords = _screen_find(params.get("description", ""))
-            return f"{coords[0]},{coords[1]}" if coords else "NOT_FOUND"
-
-        if action == "screen_click":
-            desc   = params.get("description", "")
-            coords = _screen_find(desc)
-            if coords:
-                time.sleep(0.2)
-                _click(x=coords[0], y=coords[1])
-                return f"Clicked '{desc}' at {coords}"
-            return f"Element not found on screen: '{desc}'"
-
-        if action == "wait":
-            secs = float(params.get("seconds", 1.0))
-            secs = min(secs, 30.0)
-            time.sleep(secs)
-            return f"Waited {secs}s"
-
-        if action == "clear_field":
-            return _clear_field()
-
-        if action == "focus_window":
-            return _focus_window(params.get("title", ""))
-
-        if action == "random_data":
-            dt     = params.get("type", "name")
-            result = _random_data(dt)
-            print(f"[ComputerControl] 🎲 random {dt} → {result}")
-            return result
-
-        if action == "user_data":
-            field   = str(params.get("field") or "name").strip()
-            profile = _user_profile()
-            value   = profile.get(field.lower(), "")
-            if not value:
-                # Never invent personal data: a random email typed into a real form is worse than asking.
-                print(f"[ComputerControl] ⚠️ No '{field}' in memory")
-                return f"No {field} in memory."
-            return value
-
-        return f"Unknown action: '{action}'"
+        out = _execute_single_action(action, params)
+        expected = str(params.get("expected_window") or "")
+        if params.get("verify_os") or expected:
+            out = f"{out} {_verify_os_note(expected)}"
+        return out
 
     except Exception as e:
         print(f"[ComputerControl] ❌ {action}: {e}")
@@ -623,13 +735,13 @@ def computer_control(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "computer_control",
-    "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen.",
+    "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, window_state, guarded multi-step sequence, and screen element finding.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click | random_data | user_data"
+                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | window_state | sequence | screen_find | screen_click | random_data | user_data"
             },
             "text": {
                 "type": "STRING",
@@ -686,6 +798,22 @@ TOOL = {
             "path": {
                 "type": "STRING",
                 "description": "Save path for screenshot"
+            },
+            "steps": {
+                "type": "ARRAY",
+                "description": "Ordered list of action objects for 'sequence' (runs in one turn with focus guard)"
+            },
+            "expected_window": {
+                "type": "STRING",
+                "description": "Expected window class/title for focus guard or verify_os"
+            },
+            "guard_focus": {
+                "type": "BOOLEAN",
+                "description": "Abort sequence if active window shifts unexpectedly (default: true)"
+            },
+            "verify_os": {
+                "type": "BOOLEAN",
+                "description": "Append local Hyprland window verification after the action"
             }
         },
         "required": [

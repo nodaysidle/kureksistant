@@ -156,13 +156,13 @@
   "type": "function",
   "function": {
    "name": "computer_control",
-   "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen.",
+   "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, window_state, guarded multi-step sequence, and screen element finding.",
    "parameters": {
     "type": "object",
     "properties": {
      "action": {
       "type": "string",
-      "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click | random_data | user_data"
+      "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | window_state | sequence | screen_find | screen_click | random_data | user_data"
      },
      "text": {
       "type": "string",
@@ -219,6 +219,22 @@
      "path": {
       "type": "string",
       "description": "Save path for screenshot"
+     },
+     "steps": {
+      "type": "array",
+      "description": "Ordered list of action objects for 'sequence' (runs in one turn with focus guard)"
+     },
+     "expected_window": {
+      "type": "string",
+      "description": "Expected window class/title for focus guard or verify_os"
+     },
+     "guard_focus": {
+      "type": "boolean",
+      "description": "Abort sequence if active window shifts unexpectedly (default: true)"
+     },
+     "verify_os": {
+      "type": "boolean",
+      "description": "Append local Hyprland window verification after the action"
      }
     },
     "required": [
@@ -485,7 +501,7 @@
   "type": "function",
   "function": {
    "name": "screen_vision",
-   "description": "Visual perception and monitor inspection tool. Screen-first rule: call action='inspect' FIRST—before reasoning or forming any hypothesis—whenever the user uses deictic phrases referring to their display ('this window', 'this error', 'on my screen', 'what am I looking at', 'look at this'), and after GUI actions to confirm the on-screen result. Use 'inspect' when asked what is on screen, to read text, diagnose errors, or review code. Use 'start_watch' when asked to continuously watch the screen till told to stop (e.g. 'watch the screen and tell me what you think'). Use 'stop_watch' when asked to stop watching the screen.",
+   "description": "Visual perception and monitor inspection tool. Screen-first rule: call action='inspect' FIRST—before reasoning or forming any hypothesis—whenever the user uses deictic phrases referring to their display ('this window', 'this error', 'on my screen', 'what am I looking at', 'look at this'). After GUI actions, prefer local OS checks (computer_control action='window_state' or verify_os=true) for window focus/launch state, and call 'inspect' only when visual pixel confirmation is needed. Use 'inspect' when asked what is on screen, to read text, diagnose errors, or review code. Use 'start_watch' when asked to continuously watch the screen till told to stop (e.g. 'watch the screen and tell me what you think'). Use 'stop_watch' when asked to stop watching the screen.",
    "parameters": {
     "type": "object",
     "properties": {
