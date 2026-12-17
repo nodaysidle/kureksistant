@@ -81,10 +81,10 @@ Kurek runs as a systemd user service. It has no GUI on purpose, and it is built 
 | Storage | Local files you control: rules, memory ledger, notes |
 | Account | None |
 | Telemetry | None |
-| Network | Only to providers you choose, with your own keys: DeepSeek, OpenRouter, optionally Deepgram and Gemini |
+| Network | Only to providers you choose, with your own keys: DeepSeek, OpenRouter, optionally Deepgram and Gemini; web search falls back to DuckDuckGo / Google News RSS, and intent routing uses OpenRouter decision models unless disabled |
 | Keys | Yours, stored in `.env` (mode 600) and `config/api_keys.json`, never sent to us |
 | Audio | Only to your chosen speech-to-text provider — or nowhere with local faster-whisper |
-| Camera frames | Never leave the machine — the RTSP watcher detects vehicles locally with onnxruntime on CPU |
+| Camera frames | The RTSP watcher detects vehicles locally with onnxruntime on CPU and its frames never leave the machine; an on-demand camera check describes the frame with Gemini Vision if you set a Gemini key, otherwise local YOLO |
 | Phone remote | Off by default; loopback only until you set a token and bind mode, then over your Tailscale |
 
 ## Memory you control
@@ -94,7 +94,7 @@ Your rules live in a file you write by hand, and Kurek never edits it. What Kure
 ## Known limits
 
 - Arch-family installer only; other distributions are untested.
-- Best voice quality needs your own cloud keys; fully local mode is functional, not pretty.
+- Best voice quality needs your own cloud keys. Speech in/out have local fallbacks (faster-whisper, `spd-say`), but reasoning always needs your DeepSeek key — there is no offline brain.
 - Camera watcher detects vehicles in a fixed region; it is not a general vision system.
 - The Android remote (Kurek Remote 0.2.6) pairs over Tailscale; remote access is off by default. Setup: [docs/REMOTE.md](docs/REMOTE.md).
 
