@@ -66,17 +66,17 @@ Kurek needs two bindings. The installer puts `kurek-trigger` and
 
 ```lua
 hl.bind("mouse:274", hl.dsp.exec_cmd("~/.local/bin/kurek-trigger toggle"))
-o.bind("SUPER + SHIFT + K", "Kurek: type a prompt", "~/.local/bin/kurek-ask")
+o.bind("SUPER + SHIFT + K", "Kurek: type a prompt", "xdg-terminal-exec -e ~/.local/bin/kurek-ask")
 ```
 
 Without Omarchy's `o.bind` helper, the second line is
-`hl.bind("SUPER + SHIFT + K", hl.dsp.exec_cmd("~/.local/bin/kurek-ask"))`.
+`hl.bind("SUPER + SHIFT + K", hl.dsp.exec_cmd("xdg-terminal-exec -e ~/.local/bin/kurek-ask"))`.
 
 **Legacy `hyprland.conf`:**
 
 ```
 bind = , mouse:274, exec, ~/.local/bin/kurek-trigger toggle
-bind = SUPER SHIFT, K, exec, ~/.local/bin/kurek-ask
+bind = SUPER SHIFT, K, exec, xdg-terminal-exec -e ~/.local/bin/kurek-ask
 ```
 
 Then reload Hyprland (`hyprctl reload`) and check
@@ -85,10 +85,11 @@ listening; middle-click again stops and sends. Super+Shift+K opens
 the typed prompt. If Super+Shift+K is already bound on your system,
 unbind it first or pick another key.
 
-The typed prompt opens in a floating terminal through
-`xdg-terminal-exec`. The terminal it opens is the one set in
-`~/.config/xdg-terminals.list`. Kurek does not assume a particular
-terminal.
+`kurek-ask` is a terminal prompt, so the Super+Shift+K lines above
+wrap it in `xdg-terminal-exec` — binding `kurek-ask` directly opens
+nothing, because there is no terminal for it to read from. The
+terminal it opens is the one set in `~/.config/xdg-terminals.list`.
+Kurek does not assume a particular terminal.
 
 ## Troubleshooting
 
