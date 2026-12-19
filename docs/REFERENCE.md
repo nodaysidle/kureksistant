@@ -29,7 +29,7 @@ Settings live in `.env` inside the install directory (loaded by `kurek.service` 
 
 | What | Location |
 |---|---|
-| API keys and settings | `.env` in the install directory |
+| API keys and settings | `.env` in the install directory (legacy alternate store: `config/api_keys.json`) |
 | Standing rules | `~/.config/kurek/rules.toml` (`KUREK_RULES_FILE` overrides) |
 | Learned memory | `~/.local/share/kurek/kurek_memory.db` (`$XDG_DATA_HOME/kurek/`) |
 | Clipboard history | `~/.local/share/kurek/clipboard_history.json` |

@@ -5,7 +5,7 @@
   <p>Middle-click, say what you want, and Kurek acts on your desktop — windows, files, reminders, web search, cameras and small chores.</p>
 
   <p>
-    <a href="https://github.com/nodaysidle/kureksistant/releases/tag/v0.2.6"><img src="https://img.shields.io/badge/release-v0.2.6-4c8c6b?style=flat-square" alt="Release v0.2.6"></a>
+    <a href="https://github.com/nodaysidle/kureksistant/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/release-v0.3.0-4c8c6b?style=flat-square" alt="Release v0.3.0"></a>
     <img src="https://img.shields.io/badge/Linux-Arch%20%2F%20Omarchy%20%2F%20Hyprland-1793D1?style=flat-square&logo=arch-linux&logoColor=white" alt="Arch / Omarchy / Hyprland">
     <img src="https://img.shields.io/badge/telemetry-none-4c8c6b?style=flat-square" alt="No telemetry">
     <img src="https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey?style=flat-square" alt="CC BY-NC 4.0">
@@ -37,17 +37,20 @@ Or type instead of speaking: `SUPER + SHIFT + K`, type the command, press Enter.
 
 Arch-family systems with Hyprland on Wayland. Omarchy is the setup the installer targets.
 
+First install downloads about 150 MB (Playwright's Chromium plus Python wheels). In the fresh-install test on 2026-12-15 that took under a minute on a fast connection; slower networks will take minutes.
+
 ```bash
 git clone https://github.com/nodaysidle/kureksistant.git
 cd kureksistant
 ./install_linux.sh
 # add your keys to .env (created from .env.example)
+systemctl --user restart kurek.service   # the installer started it before your keys existed
 kurek doctor
 ```
 
 Then add the Hyprland bindings from [docs/INSTALL.md](docs/INSTALL.md) and reload Hyprland. Middle-click starts listening; a second middle-click stops and sends.
 
-Keys for the default setup: `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY`. Recommended: `GEMINI_API_KEY` for screen and camera vision. Optional: `DEEPGRAM_API_KEY` for cloud speech-to-text. Kurek holds no x.ai account and there is no `XAI_API_KEY`: the voice is x.ai's Grok voice Altair, served by OpenRouter. Without cloud keys, speech recognition runs locally and speech output falls back to `spd-say`.
+Keys for the default setup: `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY`. Recommended: `GEMINI_API_KEY` for screen and camera vision. Optional: `DEEPGRAM_API_KEY` for cloud speech-to-text. Kurek holds no x.ai account and there is no `XAI_API_KEY`: the voice is x.ai's Grok voice Altair, served by OpenRouter. Speech recognition and speech output have local fallbacks (faster-whisper, `spd-say`); reasoning always needs your DeepSeek key.
 
 Requirements: PipeWire, `mpv`, `grim`, `wl-clipboard`, `libnotify`, `gcc`, Python 3.10+, a microphone. The installer checks for these.
 
@@ -78,10 +81,10 @@ Kurek runs as a systemd user service. It has no GUI on purpose, and it is built 
 | Storage | Local files you control: rules, memory ledger, notes |
 | Account | None |
 | Telemetry | None |
-| Network | Only to providers you choose, with your own keys: DeepSeek, OpenRouter, optionally Deepgram and Gemini |
+| Network | Only to providers you choose, with your own keys: DeepSeek, OpenRouter, optionally Deepgram and Gemini; web search falls back to DuckDuckGo / Google News RSS, and intent routing uses OpenRouter decision models unless disabled |
 | Keys | Yours, stored in `.env` (mode 600) and `config/api_keys.json`, never sent to us |
 | Audio | Only to your chosen speech-to-text provider — or nowhere with local faster-whisper |
-| Camera frames | Never leave the machine — the RTSP watcher detects vehicles locally with onnxruntime on CPU |
+| Camera frames | The RTSP watcher detects vehicles locally with onnxruntime on CPU and its frames never leave the machine; an on-demand camera check describes the frame with Gemini Vision if you set a Gemini key, otherwise local YOLO |
 | Phone remote | Off by default; loopback only until you set a token and bind mode, then over your Tailscale |
 
 ## Memory you control
@@ -91,7 +94,7 @@ Your rules live in a file you write by hand, and Kurek never edits it. What Kure
 ## Known limits
 
 - Arch-family installer only; other distributions are untested.
-- Best voice quality needs your own cloud keys; fully local mode is functional, not pretty.
+- Best voice quality needs your own cloud keys. Speech in/out have local fallbacks (faster-whisper, `spd-say`), but reasoning always needs your DeepSeek key — there is no offline brain.
 - Camera watcher detects vehicles in a fixed region; it is not a general vision system.
 - The Android remote (Kurek Remote 0.2.6) pairs over Tailscale; remote access is off by default. Setup: [docs/REMOTE.md](docs/REMOTE.md).
 
