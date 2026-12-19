@@ -1,101 +1,172 @@
 package com.nodaysidle.kurek;
 
 import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.MediaDataSource;
 import android.media.MediaPlayer;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.util.LinkedList;
-import java.util.Queue;
+import android.os.Process;
+import android.util.Log;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Off-main-thread sequential audio chunk player backed by in-memory MediaDataSource.
+ * Eliminates temp files, File.deleteOnExit() leaks, and main-thread MediaPlayer.prepare() ANRs.
+ */
 public class AudioQueuePlayer {
-    private final Context context;
-    private final Queue<byte[]> audioQueue = new LinkedList<>();
-    private MediaPlayer mediaPlayer;
-    private boolean isPlaying = false;
-    private File currentTempFile = null;
+    private static final String TAG = "AudioQueuePlayer";
+
+    private final ExecutorService executor;
+    private final AtomicLong generation = new AtomicLong(0);
+    private final Object stateLock = new Object();
+    private volatile boolean released = false;
+    private CountDownLatch activeLatch = null;
 
     public AudioQueuePlayer(Context context) {
-        this.context = context.getApplicationContext();
+        // Keep Context parameter for binary/source compatibility; no disk cache needed.
+        this.executor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(() -> {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+                r.run();
+            }, "kurek-audio-queue");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
-    public synchronized void enqueue(byte[] audioBytes) {
-        if (audioBytes == null || audioBytes.length == 0) return;
-        audioQueue.add(audioBytes);
-        if (!isPlaying) {
-            playNext();
-        }
-    }
-
-    private synchronized void playNext() {
-        if (audioQueue.isEmpty()) {
-            isPlaying = false;
-            cleanCurrentFile();
+    public void enqueue(byte[] audioBytes) {
+        if (released || audioBytes == null || audioBytes.length == 0) {
             return;
         }
-
-        isPlaying = true;
-        cleanCurrentFile();
-        byte[] bytes = audioQueue.poll();
-
+        final long gen = generation.get();
+        final byte[] payload = audioBytes;
         try {
-            currentTempFile = File.createTempFile("kurek_sal_", ".mp3", context.getCacheDir());
-            currentTempFile.deleteOnExit();
-            try (FileOutputStream fos = new FileOutputStream(currentTempFile)) {
-                fos.write(bytes);
+            executor.execute(() -> playBlocking(payload, gen));
+        } catch (RejectedExecutionException ignored) {
+            // Player was released concurrently.
+        }
+    }
+
+    public void stop() {
+        generation.incrementAndGet();
+        synchronized (stateLock) {
+            if (activeLatch != null) {
+                activeLatch.countDown();
+            }
+        }
+    }
+
+    public void release() {
+        released = true;
+        stop();
+        executor.shutdownNow();
+    }
+
+    private void playBlocking(byte[] bytes, long gen) {
+        if (released || gen != generation.get()) {
+            return;
+        }
+        MediaPlayer mp = null;
+        CountDownLatch done = new CountDownLatch(1);
+        try {
+            synchronized (stateLock) {
+                if (released || gen != generation.get()) {
+                    return;
+                }
+                activeLatch = done;
             }
 
-            if (mediaPlayer != null) {
-                try {
-                    mediaPlayer.reset();
-                    mediaPlayer.release();
-                } catch (Exception ignored) {}
-            }
-
-            mediaPlayer = new MediaPlayer();
-            mediaPlayer.setDataSource(currentTempFile.getAbsolutePath());
-            mediaPlayer.setOnCompletionListener(mp -> {
-                synchronized (AudioQueuePlayer.this) {
-                    playNext();
-                }
-            });
-            mediaPlayer.setOnErrorListener((mp, what, extra) -> {
-                synchronized (AudioQueuePlayer.this) {
-                    playNext();
-                }
+            mp = new MediaPlayer();
+            mp.setAudioAttributes(buildAssistantAttributes());
+            mp.setDataSource(new ByteArrayMediaDataSource(bytes));
+            mp.setOnCompletionListener(player -> done.countDown());
+            mp.setOnErrorListener((player, what, extra) -> {
+                Log.w(TAG, "MediaPlayer error what=" + what + " extra=" + extra);
+                done.countDown();
                 return true;
             });
-            mediaPlayer.prepare();
-            mediaPlayer.start();
+
+            // Runs exclusively on the dedicated background audio thread, never the main thread.
+            mp.prepare();
+
+            if (released || gen != generation.get()) {
+                return;
+            }
+            mp.start();
+            done.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
-            isPlaying = false;
-            playNext();
+            Log.w(TAG, "Failed to play audio chunk", e);
+        } finally {
+            synchronized (stateLock) {
+                if (activeLatch == done) {
+                    activeLatch = null;
+                }
+            }
+            if (mp != null) {
+                try {
+                    if (mp.isPlaying()) {
+                        mp.stop();
+                    }
+                } catch (Exception ignored) {
+                }
+                try {
+                    mp.reset();
+                } catch (Exception ignored) {
+                }
+                try {
+                    mp.release();
+                } catch (Exception ignored) {
+                }
+            }
         }
     }
 
-    private void cleanCurrentFile() {
-        if (currentTempFile != null) {
-            try {
-                if (currentTempFile.exists()) {
-                    currentTempFile.delete();
-                }
-            } catch (Exception ignored) {}
-            currentTempFile = null;
+    private static AudioAttributes buildAssistantAttributes() {
+        try {
+            return new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+        } catch (IllegalArgumentException ignored) {
+            return new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
         }
     }
 
-    public synchronized void stop() {
-        audioQueue.clear();
-        isPlaying = false;
-        if (mediaPlayer != null) {
-            try {
-                if (mediaPlayer.isPlaying()) {
-                    mediaPlayer.stop();
-                }
-                mediaPlayer.reset();
-                mediaPlayer.release();
-            } catch (Exception ignored) {}
-            mediaPlayer = null;
+    private static final class ByteArrayMediaDataSource extends MediaDataSource {
+        private final byte[] data;
+
+        ByteArrayMediaDataSource(byte[] data) {
+            this.data = data;
         }
-        cleanCurrentFile();
+
+        @Override
+        public int readAt(long position, byte[] buffer, int offset, int size) {
+            if (position < 0 || position >= data.length) {
+                return -1;
+            }
+            int remaining = (int) (data.length - position);
+            int toCopy = Math.min(size, remaining);
+            System.arraycopy(data, (int) position, buffer, offset, toCopy);
+            return toCopy;
+        }
+
+        @Override
+        public long getSize() {
+            return data.length;
+        }
+
+        @Override
+        public void close() {
+            // No external resources to close.
+        }
     }
 }

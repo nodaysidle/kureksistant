@@ -4,20 +4,20 @@
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/background">
+    android:background="@color/surface">
 
-    <!-- Top bar. Top padding is raised by the status-bar inset in MainActivity so the bar draws behind it. -->
+    <!-- M3 tonal top bar. Top padding is raised by the status-bar inset in MainActivity. -->
     <LinearLayout
         android:id="@+id/headerLayout"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:minHeight="56dp"
+        android:minHeight="60dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:paddingStart="16dp"
-        android:paddingEnd="4dp"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp"
+        android:paddingEnd="8dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
         android:background="@drawable/bg_header"
         app:layout_constraintTop_toTopOf="parent">
 
@@ -25,7 +25,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingEnd="8dp">
 
             <TextView
                 style="@style/TextTitle"
@@ -37,6 +38,7 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:orientation="horizontal"
                 android:gravity="center_vertical">
 
@@ -45,14 +47,15 @@
                     android:layout_width="8dp"
                     android:layout_height="8dp"
                     android:background="@drawable/bg_dot"
-                    android:backgroundTint="@color/accent" />
+                    android:backgroundTint="@color/primary" />
 
                 <TextView
                     android:id="@+id/txtStatus"
                     style="@style/TextMeta"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
+                    android:layout_marginStart="6dp"
+                    android:fontFamily="sans-serif-medium"
                     android:singleLine="true"
                     android:text="@string/status_default" />
 
@@ -72,17 +75,19 @@
         <ImageButton
             android:id="@+id/btnSpeaker"
             style="@style/IconButton"
+            android:background="@drawable/bg_tonal_icon_button"
             android:src="@drawable/ic_volume_off"
             android:contentDescription="@string/speaker_desc" />
 
         <ImageButton
             android:id="@+id/btnSettings"
             style="@style/IconButton"
+            android:layout_marginStart="4dp"
             android:src="@drawable/ic_settings"
             android:contentDescription="@string/settings_desc" />
     </LinearLayout>
 
-    <!-- Preset prompts: 40dp chips in a 48dp row; the end padding lets the last chip scroll fully into view. -->
+    <!-- Preset prompts: true 48dp touch-target chips (40dp visual pill via 4dp drawable inset). -->
     <HorizontalScrollView
         android:id="@+id/quickChipsScroll"
         android:layout_width="match_parent"
@@ -106,7 +111,7 @@
                 android:id="@+id/btnTerminal"
                 style="@style/ChipButton"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="48dp"
                 android:text="@string/terminal"
                 android:contentDescription="@string/terminal_desc" />
 
@@ -114,54 +119,261 @@
                 android:id="@+id/chipCamera"
                 style="@style/ChipButton"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="48dp"
                 android:text="@string/preset_camera" />
 
             <TextView
                 android:id="@+id/chipSysStatus"
                 style="@style/ChipButton"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="48dp"
                 android:text="@string/preset_activity" />
 
             <TextView
                 android:id="@+id/chipProjects"
                 style="@style/ChipButton"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="48dp"
                 android:text="@string/preset_projects" />
 
             <TextView
                 android:id="@+id/chipScreen"
                 style="@style/ChipButton"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="48dp"
                 android:text="@string/preset_screen" />
 
             <TextView
                 android:id="@+id/chipLive"
                 style="@style/ChipButton"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="48dp"
                 android:text="@string/preset_live"
                 android:contentDescription="@string/preset_live_desc" />
         </LinearLayout>
     </HorizontalScrollView>
 
+    <!-- Conversation list stays visible during hands-free voice mode so transcripts & tool pills stream live. -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerChat"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="16dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="12dp"
         android:clipToPadding="false"
         app:layout_constraintTop_toBottomOf="@id/quickChipsScroll"
-        app:layout_constraintBottom_toTopOf="@id/bottomInputLayout" />
+        app:layout_constraintBottom_toTopOf="@id/liveVoicePanel" />
 
-    <!-- Input bar. Bottom padding is raised by max(gesture-nav, IME) in MainActivity.
-         16dp both sides; Send and Mic are equal 48dp circles, bottom-aligned when the field grows. -->
+    <!-- Hands-free Voice Mode panel: visible while LiveCallService is CONNECTING or LIVE.
+         Large 56dp+ controls designed for car-mount glancing and tapping; zero emoji. -->
+    <LinearLayout
+        android:id="@+id/liveVoicePanel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_live_panel"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/bottomInputLayout">
+
+        <!-- Status badge + live chronometer -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/livePhaseBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_live_phase_badge"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp">
+
+                <View
+                    android:id="@+id/livePhaseDot"
+                    android:layout_width="10dp"
+                    android:layout_height="10dp"
+                    android:background="@drawable/bg_dot"
+                    android:backgroundTint="@color/primary" />
+
+                <TextView
+                    android:id="@+id/txtLivePhase"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/live_connecting"
+                    android:textColor="@color/on_primary_container"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <Chronometer
+                android:id="@+id/liveChronometer"
+                style="@style/TextMono"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/on_surface_variant"
+                android:textSize="14sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Subtle horizontal voice level bar driven by onAudioLevel(float) -->
+        <ProgressBar
+            android:id="@+id/liveAudioLevel"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="6dp"
+            android:layout_marginTop="10dp"
+            android:max="1000"
+            android:progress="0"
+            android:progressDrawable="@drawable/bg_voice_level_progress"
+            android:importantForAccessibility="no" />
+
+        <!-- Primary hands-free controls: 60dp tall pills for easy car-mount tapping -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal"
+            android:showDividers="middle"
+            android:divider="@drawable/space_8">
+
+            <LinearLayout
+                android:id="@+id/btnLiveMute"
+                style="@style/LiveControlButton"
+                android:layout_width="0dp"
+                android:layout_height="60dp"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:contentDescription="@string/live_mute_desc">
+
+                <ImageView
+                    android:id="@+id/iconLiveMute"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_mic"
+                    app:tint="@color/on_surface" />
+
+                <TextView
+                    android:id="@+id/txtLiveMute"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/live_mute"
+                    android:textColor="@color/on_surface"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnLiveRoute"
+                style="@style/LiveControlButton"
+                android:layout_width="0dp"
+                android:layout_height="60dp"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:contentDescription="@string/live_route_desc">
+
+                <ImageView
+                    android:id="@+id/iconLiveRoute"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_speaker"
+                    app:tint="@color/on_surface" />
+
+                <TextView
+                    android:id="@+id/txtLiveRoute"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/live_route_speaker"
+                    android:textColor="@color/on_surface"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnLiveEnd"
+                style="@style/LiveControlButton"
+                android:layout_width="0dp"
+                android:layout_height="60dp"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:background="@drawable/bg_live_end_button"
+                android:contentDescription="@string/live_end_desc">
+
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_close"
+                    app:tint="@color/on_error_container" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/live_end"
+                    android:textColor="@color/on_error_container"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Instant tap barge-in control: shown during Speaking or Thinking -->
+        <LinearLayout
+            android:id="@+id/btnLiveInterrupt"
+            style="@style/LiveControlButton"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_live_control_warn"
+            android:visibility="gone"
+            android:contentDescription="@string/live_interrupt_desc">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_interrupt"
+                app:tint="@color/warn" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/live_interrupt"
+                android:textColor="@color/warn"
+                android:textSize="14sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Bottom input bar. Bottom padding is raised by max(gesture-nav, IME) in MainActivity. -->
     <LinearLayout
         android:id="@+id/bottomInputLayout"
         android:layout_width="match_parent"
@@ -192,7 +404,7 @@
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_send_button"
             android:src="@drawable/ic_send"
-            app:tint="@color/on_accent"
+            app:tint="@color/on_primary"
             android:contentDescription="@string/send_desc" />
 
         <ImageButton
@@ -201,7 +413,7 @@
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_mic_button"
             android:src="@drawable/ic_mic"
-            app:tint="@color/text"
+            app:tint="@color/on_surface"
             android:contentDescription="@string/mic_desc" />
     </LinearLayout>
 

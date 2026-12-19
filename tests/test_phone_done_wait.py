@@ -68,7 +68,9 @@ def _turn(monkeypatch, tmp_path, tts):
 def test_done_waits_for_every_sentence(monkeypatch, tmp_path) -> None:
     _engine, events, run = _turn(monkeypatch, tmp_path, _PhoneTTS())
     run()
-    assert [e["type"] for e in events] == ["sentence", "sentence", "sentence", "done"]
+    assert [e["type"] for e in events] == [
+        "sentence", "sentence", "sentence", "audio", "audio", "audio", "done"
+    ]
 
 
 def test_a_stalled_voice_still_ends_with_done(monkeypatch, tmp_path) -> None:

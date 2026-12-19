@@ -7,17 +7,23 @@ and this project approximates [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Changed
-- **No x.ai account (`core/tts.py`, `kurek_daemon.py`, `memory/config_manager.py`):** the owner removed their x.ai account, so Kurek no longer calls x.ai or reads `XAI_API_KEY`. Speech is still x.ai's Grok voice, now Altair (was Leo), served only by OpenRouter (`x-ai/grok-voice-tts-1.0`, voice from `KUREK_TTS_VOICE`), then Gemini, then `spd-say`, in that order as before. `XAITTSEngine` is now `CloudTTSEngine`, and `kurek doctor` checks `OPENROUTER_API_KEY` instead of `XAI_API_KEY`.
+## [0.3.1] - 2026-12-19
 
-### Removed
-- **Live voice on the phone (`core/live_voice.py`):** the opt-in `KUREK_LIVE_VOICE` / `KUREK_LIVE_PORT` WebSocket bridge to x.ai's realtime API is gone with the account.
+### Added
+- **Native full-duplex Voice-to-Voice (`core/live_voice.py`, `kurek_daemon.py`, `core/tts.py`):** rebuilt the `/live` WebSocket server on port `8791` directly inside Kurek without any x.ai account. Streams 16 kHz PCM16 from the phone through pure-numpy adaptive VAD (550 ms conversational endpointing, 200 ms pre-roll, speaker/car-echo-resilient barge-in), transcribes via Kurek's primary STT (OpenRouter `openai/whisper-large-v3-turbo` by default for strong accent accuracy, falling back to local `faster-whisper`) with `core/vocabulary.py` replacements, runs DeepSeek-Flash with full rules, memory ledger, and workstation tools, flushes the first spoken clause early, prefetches TTS concurrently in strict order, and streams decoded 24 kHz PCM16 back in Kurek's Grok Altair voice.
+- **Hands-free live voice panel (`MainActivity.java`, `LiveVoiceSession.java`, `LiveCallService.java`):** docked live voice control panel showing Connecting/Listening/Thinking/Speaking phase, live audio meter, chronometer, and 60dp car-friendly Mute, Audio Route, Interrupt, and End voice controls while transcripts and tool pills stream into the chat view.
+
+### Changed
+- **Kurek Remote 0.3.1 Material 3 Dark Mode redesign (`android/`):** migrated from light views to `Theme.Material3.Dark.NoActionBar` using Nodaysidle Miasma dark tonal surfaces (`#111411` canvas through `#2F362F` containers, `#88D096` primary sage accent), dark edge-to-edge system bars with light icons, zero emoji, Material 3 rounded chat bubbles, outlined `TextInputLayout` and `MaterialSwitch` settings dialog, Ghostty quick-launch terminal chip, and a matching dark 2x1 home-screen widget.
+- **Loudspeaker and car Bluetooth audio routing (`LiveVoiceSession.java`, `LiveCallService.java`):** live voice defaults to `AudioManager.MODE_NORMAL` + `USAGE_ASSISTANT` + `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` and `NotificationCompat.CATEGORY_SERVICE` so replies play loud on phone stereo speakers and over car A2DP Bluetooth without triggering a phone-call screen, while keeping `VOICE_COMMUNICATION` capture with hardware AEC, NoiseSuppressor, and AGC plus a partial wake lock.
+- **Android performance, size, and security (`android/`):** removed main-thread `AudioQueuePlayer` ANR and temp-file `deleteOnExit` leak (now in-memory playback on a dedicated audio thread), made `LiveVoiceSession.stop()` non-blocking, consolidated HTTP/WebSocket traffic onto one shared `OkHttpClient` (`KurekHttp`), added exponential backoff to `CameraAlertService`, encrypted the stored bearer token with Android Keystore AES-256/GCM (`KurekPrefs`, migrating legacy plaintext tokens), set `allowBackup=false`, bumped `compileSdk`/`targetSdk` to 35, removed unused `cardview`, and enabled R8 minification + resource shrinking (cutting the release APK from 7.7 MB to 3.3 MB, still signed with `android/app/debug.keystore`).
+- **Immediate chat text streaming (`kurek_daemon.py`, `KurekClient.java`):** `/remote/prompt` SSE now emits sentence text immediately while TTS audio streams asynchronously on a dedicated `audio` event.
+- **No x.ai account (`core/tts.py`, `kurek_daemon.py`, `memory/config_manager.py`):** Kurek no longer calls x.ai or reads `XAI_API_KEY`; speech stays x.ai's Grok voice Altair via OpenRouter, then Gemini, then `spd-say`.
 
 ### Fixed
-- **No proposal for what memory already holds (`core/proposals.py`, `actions/memory_tool.py`):** `propose` refuses text that is an active ledger row (whitespace and case ignored, with or without its `key: ` prefix). `manage_memory` no longer proposes a boundary it has just saved to the ledger, which was the source of those duplicates.
-- **No cut-off proposals (`core/proposals.py`):** entries were sliced to 300 characters, so a long sentence was stored as a fragment with nothing logged. The limit (`MAX_TEXT_CHARS`) is now 1500 characters, and text over it is refused with a logged warning that names the limit instead of being stored cut.
-- **Dream cycle proposes only what the user said (`core/dream_cycle.py`):** every proposal must quote the user's own words from a User line of that day's log; the quote is checked in code and stored as `Heard (verbatim)`. Proposals with no quote, or a quote found only in Kurek's replies or nowhere, are dropped and the count is logged.
-- **Jev triage on the Liquid server (`memory/config_manager.py`):** when `TYPESAFE_BASE_URL` points at `api.liquid.ai`, the client uses `LIQUID_API_KEY` and the model from `TYPESAFE_DEFAULT_MODEL` or `TYPESAFE_MODEL`. A TypeSafe key got 401 there and the SDK's default model 404, so memory proposals from speech were silently off.
+- **SSE double-TTS race & touch targets (`MainActivity.java`, `activity_main.xml`):** prevented local Android TTS from overlapping streamed Grok Altair audio, preserved the live notification chronometer across mute toggles, and expanded all quick chips to true 48dp touch targets.
+- **Per-turn cancellation for remote/live queries (`kurek_daemon.py`):** decoupled turn cancellation from local desktop speaker muting so live barge-in immediately aborts in-flight DeepSeek streams and queued TTS.
+- **Memory & proposal hygiene (`core/proposals.py`, `actions/memory_tool.py`, `core/dream_cycle.py`, `memory/config_manager.py`):** active ledger duplicates and cut-off fragments (>1500 chars) are refused, dream-cycle proposals must carry verbatim user quotes, and Liquid server triage uses `LIQUID_API_KEY`.
 
 ## [0.2.6] - 2026-11-28
 

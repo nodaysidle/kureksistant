@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#44FFFFFF">
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/ripple_error">
     <item>
-        <shape android:shape="oval"><solid android:color="@color/error" /></shape>
+        <shape android:shape="oval">
+            <solid android:color="@color/error_container" />
+            <stroke android:width="1.5dp" android:color="@color/error" />
+        </shape>
     </item>
 </ripple>

@@ -1,9 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Kurek Remote connects to the owner's self-hosted workstation daemon over Tailscale
+  WireGuard using arbitrary CGNAT IPv4 addresses (100.64.0.0/10), RFC1918 LAN IPs, or
+  MagicDNS hostnames. Android's network-security-config <domain-config> does not support
+  IP literals or CIDR ranges, so cleartextTrafficPermitted="true" is required on
+  base-config to avoid breaking Tailscale 100.x.y.z HTTP and WebSocket connections.
+  Only system trust anchors are accepted.
+-->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
-            <certificates src="user" />
         </trust-anchors>
     </base-config>
 </network-security-config>

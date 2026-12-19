@@ -26,40 +26,41 @@ import androidx.core.app.ServiceCompat;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
+
+import okhttp3.Call;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /**
  * Lightweight background poller that receives camera arrival alerts from the
  * Kurek daemon over Tailscale (/remote/alerts), saves each snapshot to
  * Pictures/doorcam/, and posts a native Android notification with the photo.
+ * Uses shared KurekHttp OkHttpClient with exponential backoff on failures.
  */
 public class CameraAlertService extends Service {
-    private static final String PREFS_NAME = "kurek_prefs";
-    private static final String KEY_HOST = "kurek_host";
-    private static final String KEY_PORT = "kurek_port";
-    private static final String KEY_TOKEN = "kurek_token";
     private static final String KEY_LAST_ALERT_ID = "kurek_last_alert_id_v2";
 
     private static final String CHANNEL_MONITOR = "camera_monitor";
     private static final String CHANNEL_ALERTS = "camera_alerts";
     private static final int MONITOR_NOTIFICATION_ID = 20;
     private static final int ALERT_NOTIFICATION_BASE = 200;
-    private static final long POLL_INTERVAL_MS = 10_000L;
 
+    private static final long BASE_POLL_INTERVAL_MS = 10_000L;
+    private static final long MAX_BACKOFF_INTERVAL_MS = 60_000L;
+
+    private final Object threadLock = new Object();
+    private final AtomicReference<Call> activeCall = new AtomicReference<>();
     private volatile boolean running = false;
     private Thread pollThread;
 
     public static void startIfConfigured(Context context) {
-        if (!LiveCallService.isConfigured(context)) {
+        if (!KurekPrefs.isConfigured(context)) {
             return;
         }
         Intent intent = new Intent(context, CameraAlertService.class);
@@ -83,60 +84,77 @@ public class CameraAlertService extends Service {
                 buildMonitorNotification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         );
-        if (!running) {
-            running = true;
-            pollThread = new Thread(this::pollLoop, "kurek-alert-poller");
-            pollThread.start();
+        synchronized (threadLock) {
+            if (!running) {
+                running = true;
+                pollThread = new Thread(this::pollLoop, "kurek-alert-poller");
+                pollThread.start();
+            }
         }
         return START_STICKY;
     }
 
     private void pollLoop() {
-        while (running) {
+        long backoffMs = BASE_POLL_INTERVAL_MS;
+        while (running && !Thread.currentThread().isInterrupted()) {
+            boolean ok = false;
             try {
-                pollOnce();
+                ok = pollOnce();
             } catch (Exception ignored) {
-                // Transient Tailscale / Wi-Fi hiccups are retried on the next tick.
+                // Transient Tailscale / Wi-Fi hiccups are retried with exponential backoff.
+            }
+
+            long sleepMs;
+            if (ok) {
+                backoffMs = BASE_POLL_INTERVAL_MS;
+                sleepMs = BASE_POLL_INTERVAL_MS;
+            } else {
+                sleepMs = backoffMs;
+                backoffMs = Math.min(backoffMs * 2L, MAX_BACKOFF_INTERVAL_MS);
+            }
+
+            if (!running) {
+                break;
             }
             try {
-                Thread.sleep(POLL_INTERVAL_MS);
+                Thread.sleep(sleepMs);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 break;
             }
         }
     }
 
-    private void pollOnce() throws Exception {
-        SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String host = sp.getString(KEY_HOST, "");
-        int port = sp.getInt(KEY_PORT, 8790);
-        String token = sp.getString(KEY_TOKEN, "");
-        if (host == null || host.trim().isEmpty() || token == null || token.trim().isEmpty()) {
-            return;
+    private boolean pollOnce() throws Exception {
+        String host = KurekPrefs.getHost(this);
+        int port = KurekPrefs.getPort(this);
+        String token = KurekPrefs.getToken(this);
+        if (host.isEmpty() || token.isEmpty()) {
+            return false;
         }
+        SharedPreferences sp = getSharedPreferences(KurekPrefs.PREFS_NAME, MODE_PRIVATE);
         long lastId = sp.getLong(KEY_LAST_ALERT_ID, 0L);
 
-        URL url = new URL("http://" + host.trim() + ":" + port + "/remote/alerts?since=" + lastId);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setConnectTimeout(3000);
-        conn.setReadTimeout(4000);
-        conn.setRequestMethod("GET");
-        conn.setRequestProperty("Authorization", "Bearer " + token.trim());
-        try {
-            if (conn.getResponseCode() != 200) {
-                return;
+        Request req = new Request.Builder()
+                .url("http://" + host + ":" + port + "/remote/alerts?since=" + lastId)
+                .header("Authorization", "Bearer " + token)
+                .get()
+                .build();
+
+        Call call = KurekHttp.alertClient().newCall(req);
+        activeCall.set(call);
+        try (Response res = call.execute()) {
+            if (!res.isSuccessful()) {
+                return false;
             }
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    sb.append(line);
-                }
+            ResponseBody body = res.body();
+            if (body == null) {
+                return true;
             }
-            JSONObject obj = new JSONObject(sb.toString());
+            JSONObject obj = new JSONObject(body.string());
             JSONArray alerts = obj.optJSONArray("alerts");
             if (alerts == null || alerts.length() == 0) {
-                return;
+                return true;
             }
             long maxId = lastId;
             JSONObject latest = null;
@@ -149,10 +167,10 @@ public class CameraAlertService extends Service {
                     latest = item;
                 }
             }
-            if (latest != null) {
+            if (latest != null && running) {
                 sp.edit().putLong(KEY_LAST_ALERT_ID, maxId).apply();
                 byte[] jpegBytes = latest.optBoolean("has_snapshot", false)
-                        ? fetchSnapshotBytes(host.trim(), port, token.trim())
+                        ? fetchSnapshotBytes(host, port, token)
                         : null;
                 Bitmap snapshot = null;
                 if (jpegBytes != null && jpegBytes.length > 0) {
@@ -160,44 +178,47 @@ public class CameraAlertService extends Service {
                     saveSnapshotToDoorcam(jpegBytes, label);
                     snapshot = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.length);
                 }
-                postAlertNotification(
-                        maxId,
-                        latest.optString("camera", "Entrance"),
-                        latest.optString("message", "Vehicle detected."),
-                        snapshot
-                );
+                if (running) {
+                    postAlertNotification(
+                            maxId,
+                            latest.optString("camera", "Entrance"),
+                            latest.optString("message", "Vehicle detected."),
+                            snapshot
+                    );
+                }
             }
+            return true;
         } finally {
-            conn.disconnect();
+            activeCall.compareAndSet(call, null);
         }
     }
 
     @Nullable
     private byte[] fetchSnapshotBytes(String host, int port, String token) {
-        HttpURLConnection conn = null;
+        if (!running) return null;
+        Request req;
         try {
-            URL url = new URL("http://" + host + ":" + port + "/remote/camera/snapshot");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(3000);
-            conn.setReadTimeout(5000);
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("Authorization", "Bearer " + token);
-            if (conn.getResponseCode() != 200) {
+            req = new Request.Builder()
+                    .url("http://" + host + ":" + port + "/remote/camera/snapshot")
+                    .header("Authorization", "Bearer " + token)
+                    .get()
+                    .build();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+
+        Call call = KurekHttp.alertClient().newCall(req);
+        activeCall.set(call);
+        try (Response res = call.execute()) {
+            ResponseBody body = res.body();
+            if (!res.isSuccessful() || body == null) {
                 return null;
             }
-            try (InputStream is = conn.getInputStream();
-                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) > 0) {
-                    bos.write(buf, 0, n);
-                }
-                return bos.toByteArray();
-            }
+            return body.bytes();
         } catch (Exception ignored) {
             return null;
         } finally {
-            if (conn != null) conn.disconnect();
+            activeCall.compareAndSet(call, null);
         }
     }
 
@@ -297,8 +318,15 @@ public class CameraAlertService extends Service {
     @Override
     public void onDestroy() {
         running = false;
-        if (pollThread != null) {
-            pollThread.interrupt();
+        Call call = activeCall.getAndSet(null);
+        if (call != null) {
+            call.cancel();
+        }
+        synchronized (threadLock) {
+            if (pollThread != null) {
+                pollThread.interrupt();
+                pollThread = null;
+            }
         }
         super.onDestroy();
     }

@@ -86,11 +86,16 @@ def test_the_player_factory_builds_the_cloud_engine_by_default(keys) -> None:
     assert isinstance(tts_mod.create_tts_player({"tts_engine": "system"})._engine, tts_mod.SystemSpeechEngine)
 
 
-def test_the_daemon_imports_without_live_voice() -> None:
+def test_the_daemon_imports_with_native_live_voice_and_no_xai() -> None:
     import kurek_daemon  # noqa: F401
 
-    assert not (ROOT / "core" / "live_voice.py").exists()
-    assert "live_voice" not in (ROOT / "kurek_daemon.py").read_text(encoding="utf-8")
+    live_path = ROOT / "core" / "live_voice.py"
+    assert live_path.exists()
+    for path in (live_path, ROOT / "kurek_daemon.py", ROOT / "core" / "tts.py"):
+        src = path.read_text(encoding="utf-8")
+        assert "api.x.ai" not in src
+        assert "XAI_API_KEY" not in src
+        assert "get_xai_key" not in src
 
 
 def test_no_x_ai_key_reader_is_left() -> None:

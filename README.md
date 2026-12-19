@@ -5,7 +5,7 @@
   <p>Middle-click, say what you want, and Kurek acts on your desktop — windows, files, reminders, web search, cameras and small chores.</p>
 
   <p>
-    <a href="https://github.com/nodaysidle/kureksistant/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/release-v0.3.0-4c8c6b?style=flat-square" alt="Release v0.3.0"></a>
+    <a href="https://github.com/nodaysidle/kureksistant/releases/tag/v0.3.1"><img src="https://img.shields.io/badge/release-v0.3.1-4c8c6b?style=flat-square" alt="Release v0.3.1"></a>
     <img src="https://img.shields.io/badge/Linux-Arch%20%2F%20Omarchy%20%2F%20Hyprland-1793D1?style=flat-square&logo=arch-linux&logoColor=white" alt="Arch / Omarchy / Hyprland">
     <img src="https://img.shields.io/badge/telemetry-none-4c8c6b?style=flat-square" alt="No telemetry">
     <img src="https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey?style=flat-square" alt="CC BY-NC 4.0">
@@ -74,6 +74,15 @@ Middle-click / SUPER+SHIFT+K / kurek CLI / Kurek Remote
 
 Kurek runs as a systemd user service. It has no GUI on purpose, and it is built not to cut you off while you are speaking or while a reply plays.
 
+## Kurek Remote: Voice-to-Voice & Dark UI (Android)
+
+Kurek Remote turns your phone into a hands-free voice companion for your Arch workstation over Tailscale — no extra cloud account required.
+
+- **Full-duplex voice-to-voice (`ws://<host>:8791/live`):** tap **Voice mode** (or the home-screen widget) and talk naturally. The daemon runs adaptive VAD with instant barge-in, transcribes through your configured STT (OpenRouter `openai/whisper-large-v3-turbo` by default, with local `faster-whisper` fallback), thinks with DeepSeek-Flash using your full rules, memory ledger, and 28 workstation tools, and streams 24 kHz PCM speech back in Kurek's Grok Altair voice via concurrent TTS prefetch and first-clause flushing.
+- **Built for speakers and cars:** playback uses standard assistant/media audio routing (`MODE_NORMAL` + `USAGE_ASSISTANT`) so replies play loud on phone stereo speakers and over car Bluetooth media without triggering a phone-call screen, paired with hardware echo cancellation, noise suppression, AGC, and speaker-echo-resilient barge-in.
+- **Material 3 Dark Mode redesign (v0.3.1):** elevated Nodaysidle Miasma dark tonal surfaces, dark edge-to-edge system bars, a docked live voice panel with Connecting/Listening/Thinking/Speaking status, live voice meter, 60dp car-friendly Mute, Route, Interrupt, and End controls, and a matching dark home-screen widget.
+- **Hardened & compact APK:** R8-minified 3.3 MB release APK (down 57% from 7.7 MB), Android Keystore AES-256/GCM token encryption, `allowBackup=false`, shared OkHttp connection pool, and off-main-thread audio playback with zero temp files. Setup: [docs/REMOTE.md](docs/REMOTE.md).
+
 ## Privacy
 
 | | |
@@ -96,7 +105,7 @@ Your rules live in a file you write by hand, and Kurek never edits it. What Kure
 - Arch-family installer only; other distributions are untested.
 - Best voice quality needs your own cloud keys. Speech in/out have local fallbacks (faster-whisper, `spd-say`), but reasoning always needs your DeepSeek key — there is no offline brain.
 - Camera watcher detects vehicles in a fixed region; it is not a general vision system.
-- The Android remote (Kurek Remote 0.2.6) pairs over Tailscale; remote access is off by default. Setup: [docs/REMOTE.md](docs/REMOTE.md).
+- The Android remote (Kurek Remote 0.3.1) pairs over Tailscale; remote access is off by default. Setup: [docs/REMOTE.md](docs/REMOTE.md).
 
 ## Documentation
 

@@ -14,7 +14,9 @@ synthesized while clip N plays.
 """
 from __future__ import annotations
 
+import array
 import base64
+import io
 import os
 import queue as _queue
 import shutil
@@ -22,7 +24,9 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import Callable, Optional
+import wave
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Callable, Iterator, Optional
 
 import requests
 
@@ -70,6 +74,230 @@ def _play_audio_bytes(audio_bytes: bytes, append: bool = False) -> None:
                 os.unlink(temp_path)
             except OSError:
                 pass
+
+
+# ---------------------------------------------------------------------------
+# PCM 24 kHz decoding & ordered concurrent TTS prefetch
+# ---------------------------------------------------------------------------
+
+def _decode_wav_to_pcm_fallback(audio_bytes: bytes, target_rate: int = 24000) -> bytes:
+    """Pure-Python WAV -> PCM16 LE mono decoder with linear resampling."""
+    if not audio_bytes:
+        return b""
+    try:
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+            nchannels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            src_rate = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+    except (wave.Error, EOFError, OSError, ValueError):
+        return b""
+
+    if not raw or nchannels <= 0 or src_rate <= 0:
+        return b""
+
+    if sampwidth == 2:
+        samples = array.array("h")
+        samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
+        if sys.byteorder != "little":
+            samples.byteswap()
+        interleaved: list[float] = [float(s) for s in samples]
+    elif sampwidth == 1:
+        interleaved = [(b - 128) * 256.0 for b in raw]
+    elif sampwidth == 4:
+        usable = len(raw) - (len(raw) % 4)
+        ints = array.array("i")
+        ints.frombytes(raw[:usable])
+        if sys.byteorder != "little":
+            ints.byteswap()
+        interleaved = [float(s >> 16) for s in ints]
+    else:
+        return b""
+
+    if not interleaved:
+        return b""
+
+    if nchannels == 1:
+        mono = interleaved
+    else:
+        frame_count = len(interleaved) // nchannels
+        inv_ch = 1.0 / nchannels
+        mono = [
+            sum(interleaved[i * nchannels : (i + 1) * nchannels]) * inv_ch
+            for i in range(frame_count)
+        ]
+
+    if not mono:
+        return b""
+
+    if src_rate != target_rate:
+        src_len = len(mono)
+        dst_len = max(1, int(round(src_len * target_rate / src_rate)))
+        if src_len == 1:
+            resampled = [mono[0]] * dst_len
+        else:
+            step = src_rate / target_rate
+            last_idx = src_len - 1
+            resampled = []
+            for i in range(dst_len):
+                pos = i * step
+                if pos >= last_idx:
+                    resampled.append(mono[last_idx])
+                else:
+                    lo = int(pos)
+                    frac = pos - lo
+                    resampled.append(mono[lo] + (mono[lo + 1] - mono[lo]) * frac)
+        mono = resampled
+
+    out = array.array(
+        "h",
+        (max(-32768, min(32767, int(round(s)))) for s in mono),
+    )
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+
+def decode_audio_to_pcm24k(audio_bytes: bytes, target_rate: int = 24000) -> bytes:
+    """Decode MP3/WAV/OGG bytes to PCM16 LE mono at ``target_rate`` Hz (default 24 kHz).
+
+    Uses an ``ffmpeg`` subprocess pipe when available, falling back to a pure-Python
+    ``wave`` + linear-resample decoder for WAV input.
+    """
+    if not audio_bytes:
+        return b""
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    "pipe:0",
+                    "-f",
+                    "s16le",
+                    "-acodec",
+                    "pcm_s16le",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    str(target_rate),
+                    "pipe:1",
+                ],
+                input=audio_bytes,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                usable = len(proc.stdout) - (len(proc.stdout) % 2)
+                return proc.stdout[:usable]
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[TTS Decode] ffmpeg failed, trying WAV fallback: {exc}", flush=True)
+
+    return _decode_wav_to_pcm_fallback(audio_bytes, target_rate=target_rate)
+
+
+class OrderedTTSPrefetcher:
+    """Synthesize sentences concurrently (2-3 workers) and yield results in strict order.
+
+    Sentence N+1 synthesizes while sentence N streams to the client. Supports
+    per-turn cancellation and optional PCM decoding inside the worker threads.
+    """
+
+    def __init__(
+        self,
+        synthesize_fn: Callable[[str], bytes | None],
+        *,
+        max_workers: int = 3,
+        cancel_event: threading.Event | None = None,
+        decode_pcm_rate: int | None = None,
+    ) -> None:
+        self._synthesize_fn = synthesize_fn
+        self._cancel = cancel_event or threading.Event()
+        self._decode_pcm_rate = decode_pcm_rate
+        self._pool = ThreadPoolExecutor(
+            max_workers=max(1, min(max_workers, 4)),
+            thread_name_prefix="kurek-tts-prefetch",
+        )
+        self._pending: _queue.Queue[tuple[str, Future[bytes | None]] | None] = _queue.Queue()
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def _run_one(self, text: str) -> bytes | None:
+        if self._cancel.is_set():
+            return None
+        audio = self._synthesize_fn(text)
+        if not audio or self._cancel.is_set():
+            return None
+        if self._decode_pcm_rate is not None:
+            pcm = decode_audio_to_pcm24k(audio, target_rate=self._decode_pcm_rate)
+            return pcm or None
+        return audio
+
+    def submit(self, text: str) -> None:
+        """Schedule synthesis for ``text`` without blocking the caller."""
+        if not text or not text.strip():
+            return
+        with self._lock:
+            if self._closed or self._cancel.is_set():
+                return
+            fut: Future[bytes | None] = self._pool.submit(self._run_one, text)
+            self._pending.put((text, fut))
+
+    def close(self) -> None:
+        """Signal that no more sentences will be submitted."""
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._pending.put(None)
+
+    def cancel(self) -> None:
+        """Abort pending synthesis and wake any consumer immediately."""
+        self._cancel.set()
+        self.close()
+        while True:
+            try:
+                item = self._pending.get_nowait()
+            except _queue.Empty:
+                break
+            if item is not None:
+                item[1].cancel()
+        self._pending.put(None)
+
+    def iter_results(self) -> Iterator[tuple[str, bytes | None]]:
+        """Yield ``(text, audio_or_pcm_bytes)`` in strict submission order."""
+        try:
+            while not self._cancel.is_set():
+                try:
+                    item = self._pending.get(timeout=0.05)
+                except _queue.Empty:
+                    continue
+                if item is None:
+                    break
+                text, fut = item
+                while not self._cancel.is_set():
+                    try:
+                        data = fut.result(timeout=0.05)
+                        break
+                    except TimeoutError:
+                        continue
+                    except (RuntimeError, ValueError, OSError) as exc:
+                        print(f"[TTS Prefetch] worker error: {exc}", flush=True)
+                        data = None
+                        break
+                else:
+                    fut.cancel()
+                    break
+                if self._cancel.is_set():
+                    break
+                yield text, data
+        finally:
+            self._pool.shutdown(wait=False, cancel_futures=True)
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +471,9 @@ class TTSPlayer:
         self._progress = 0  # +1 per synthesis pass and per finished queue item: see progress()
         self._idle = threading.Condition(self._lock)
         self._worker: threading.Thread | None = None
+        self._synth_pool = ThreadPoolExecutor(
+            max_workers=3, thread_name_prefix="kurek-tts-synth"
+        )
         self.on_unvoiced: Optional[Callable[[str], None]] = None  # told about a sentence every cloud voice failed on
 
     @property
@@ -301,6 +532,20 @@ class TTSPlayer:
             self._generation += 1
             self._stream_first = True
 
+    def _prefetch_synth(self, gen: int, text: str, play_local: bool, qt) -> bytes | None:
+        """Run cloud synthesis on the prefetch pool while preserving turn timing."""
+        with self._lock:
+            if play_local and gen != self._generation:
+                return None
+        timing_set_current(qt)
+        try:
+            timing_mark("first_speak_chunk", once=True)
+            audio = self.synthesize(text)
+            timing_mark("tts_synth_done", once=True)
+            return audio
+        finally:
+            timing_set_current(None)
+
     def enqueue(
         self,
         text: str,
@@ -309,11 +554,12 @@ class TTSPlayer:
     ) -> None:
         """Queue a sentence. Returns immediately.
 
-        The worker synthesizes once; on_audio (if given) receives the bytes
-        (or None when synthesis failed) before local playback starts.
+        Synthesis runs concurrently on a small prefetch pool while the single
+        worker thread delivers ``on_audio`` and local playback in strict order.
         """
         if not text.strip():
             return
+        qt = current_timing()
         with self._lock:
             self._pending += 1
             if play_local:
@@ -324,7 +570,12 @@ class TTSPlayer:
                     target=self._worker_loop, name="kurek-tts", daemon=True
                 )
                 self._worker.start()
-        self._queue.put((gen, text, play_local, on_audio, current_timing()))
+        future: Future[bytes | None] | None = None
+        if getattr(self._engine, "synthesize", None) is not None:
+            future = self._synth_pool.submit(
+                self._prefetch_synth, gen, text, play_local, qt
+            )
+        self._queue.put((gen, text, play_local, on_audio, qt, future))
 
     def wait_stream(self, timeout: float = 60.0) -> bool:
         """Block until every queued sentence was synthesized and handed to the
@@ -346,13 +597,15 @@ class TTSPlayer:
 
     def _worker_loop(self) -> None:
         while True:
-            gen, text, play_local, on_audio, qt = self._queue.get()
+            gen, text, play_local, on_audio, qt, future = self._queue.get()
             timing_set_current(qt)  # marks made for this sentence (here and in mpv_sink) land in its turn's clock
             try:
                 with self._lock:
                     stale = play_local and gen != self._generation
                 if not stale:
-                    self._process(gen, text, play_local, on_audio)
+                    self._process(gen, text, play_local, on_audio, future=future)
+                elif future is not None:
+                    future.cancel()
             except Exception as e:
                 print(f"[TTS Queue] Error: {e}")
             finally:
@@ -364,12 +617,23 @@ class TTSPlayer:
                     self._progress += 1
                     self._idle.notify_all()
 
-    def _process(self, gen: int, text: str, play_local: bool, on_audio) -> None:
-        timing_mark("first_speak_chunk", once=True)
-        audio = self.synthesize(text)
+    def _process(
+        self,
+        gen: int,
+        text: str,
+        play_local: bool,
+        on_audio,
+        *,
+        future: Future[bytes | None] | None = None,
+    ) -> None:
+        if future is not None:
+            audio = future.result()
+        else:
+            timing_mark("first_speak_chunk", once=True)
+            audio = self.synthesize(text)
+            timing_mark("tts_synth_done", once=True)
         with self._lock:
             self._progress += 1
-        timing_mark("tts_synth_done", once=True)
         if on_audio is not None:
             try:
                 on_audio(audio)
@@ -419,6 +683,8 @@ class TTSPlayer:
             if not item[2]:
                 kept.append(item)
             else:
+                if len(item) > 5 and item[5] is not None:
+                    item[5].cancel()
                 with self._idle:
                     self._pending -= 1
                     self._pending_local = max(0, self._pending_local - 1)

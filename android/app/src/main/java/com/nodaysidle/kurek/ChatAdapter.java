@@ -1,5 +1,6 @@
 package com.nodaysidle.kurek;
 
+import android.content.Context;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,13 +17,19 @@ public class ChatAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private static final String LEADING_PICTOGRAPHS = "^[\\p{So}\\p{Sk}\\p{Cf}\\p{M}\\s]+";
 
     static String stripLeadingPictographs(String description) {
-        return description.replaceFirst(LEADING_PICTOGRAPHS, "");
+        return description == null ? "" : description.replaceFirst(LEADING_PICTOGRAPHS, "");
     }
 
     private final List<ChatMessage> messages;
 
     public ChatAdapter(List<ChatMessage> messages) {
         this.messages = messages;
+        setHasStableIds(true);
+    }
+
+    @Override
+    public long getItemId(int position) {
+        return messages.get(position).getId();
     }
 
     @Override
@@ -33,11 +40,12 @@ public class ChatAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     @NonNull
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        LayoutInflater inflater = LayoutInflater.from(parent.getContext());
         if (viewType == ChatMessage.TYPE_USER) {
-            View view = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_message_user, parent, false);
+            View view = inflater.inflate(R.layout.item_message_user, parent, false);
             return new UserViewHolder(view);
         } else {
-            View view = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_message_kurek, parent, false);
+            View view = inflater.inflate(R.layout.item_message_kurek, parent, false);
             return new KurekViewHolder(view);
         }
     }
@@ -58,7 +66,8 @@ public class ChatAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     static class UserViewHolder extends RecyclerView.ViewHolder {
-        TextView txtMessage, txtTime;
+        final TextView txtMessage;
+        final TextView txtTime;
 
         UserViewHolder(@NonNull View itemView) {
             super(itemView);
@@ -73,12 +82,17 @@ public class ChatAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     static class KurekViewHolder extends RecyclerView.ViewHolder {
-        TextView txtMessage, txtTime;
-        LinearLayout layoutTools, bubble;
-        ImageView iconError;
+        final TextView txtMessage;
+        final TextView txtTime;
+        final LinearLayout layoutTools;
+        final LinearLayout bubble;
+        final ImageView iconError;
+
+        private long boundMessageId = RecyclerView.NO_ID;
+        private int boundToolCount = 0;
 
         KurekViewHolder(@NonNull View itemView) {
-            super(superitemView(itemView));
+            super(itemView);
             txtMessage = itemView.findViewById(R.id.txtKurekMessage);
             txtTime = itemView.findViewById(R.id.txtKurekTime);
             layoutTools = itemView.findViewById(R.id.layoutToolCalls);
@@ -103,31 +117,71 @@ public class ChatAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             args.setVisibility(inner.isEmpty() ? View.GONE : View.VISIBLE);
         }
 
-        private static View superitemView(View v) { return v; }
-
         void bind(ChatMessage msg) {
+            Context ctx = itemView.getContext();
             txtMessage.setText(msg.getText());
             txtTime.setText(msg.getTimestamp());
 
-            // Errors carry an icon and a tinted bubble so they read without colour; pending is quieter.
+            // Errors carry an icon and an errorContainer bubble; pending text uses onSurfaceVariant.
             boolean isError = !msg.isPending() && msg.getText() != null && msg.getText().startsWith("Error: ");
             bubble.setBackgroundResource(isError ? R.drawable.bg_error_message : R.drawable.bg_kurek_message);
             iconError.setVisibility(isError ? View.VISIBLE : View.GONE);
-            txtMessage.setTextColor(itemView.getContext().getColor(
-                    msg.isPending() ? R.color.text_muted : R.color.text));
+            int textColorRes = isError
+                    ? R.color.on_error_container
+                    : (msg.isPending() ? R.color.on_surface_variant : R.color.on_surface);
+            txtMessage.setTextColor(ctx.getColor(textColorRes));
 
-            layoutTools.removeAllViews();
-            if (msg.getToolCalls().isEmpty()) {
+            bindToolsIncremental(ctx, msg);
+        }
+
+        private void bindToolsIncremental(Context ctx, ChatMessage msg) {
+            List<String> tools = msg.getToolCalls();
+            int newCount = tools.size();
+            long msgId = msg.getId();
+
+            if (newCount == 0) {
+                if (boundToolCount != 0 || layoutTools.getChildCount() > 0) {
+                    layoutTools.removeAllViews();
+                }
                 layoutTools.setVisibility(View.GONE);
-            } else {
-                layoutTools.setVisibility(View.VISIBLE);
-                LayoutInflater inflater = LayoutInflater.from(itemView.getContext());
-                for (String tool : msg.getToolCalls()) {
+                boundMessageId = msgId;
+                boundToolCount = 0;
+                return;
+            }
+
+            layoutTools.setVisibility(View.VISIBLE);
+            if (boundMessageId == msgId && newCount == boundToolCount) {
+                // Fast path: streaming sentence update on same message with unchanged tool calls.
+                return;
+            }
+
+            LayoutInflater inflater = LayoutInflater.from(ctx);
+            if (boundMessageId == msgId && newCount > boundToolCount) {
+                // Incremental path: append only the newly added tool call pills.
+                for (int i = boundToolCount; i < newCount; i++) {
                     View pill = inflater.inflate(R.layout.item_tool_pill, layoutTools, false);
-                    bindTool(pill, stripLeadingPictographs(tool));
+                    bindTool(pill, stripLeadingPictographs(tools.get(i)));
                     layoutTools.addView(pill);
                 }
+            } else {
+                // Recycled holder bound to a different message: reuse existing pill views where possible.
+                int existing = layoutTools.getChildCount();
+                if (existing > newCount) {
+                    layoutTools.removeViews(newCount, existing - newCount);
+                }
+                for (int i = 0; i < newCount; i++) {
+                    View pill;
+                    if (i < layoutTools.getChildCount()) {
+                        pill = layoutTools.getChildAt(i);
+                    } else {
+                        pill = inflater.inflate(R.layout.item_tool_pill, layoutTools, false);
+                        layoutTools.addView(pill);
+                    }
+                    bindTool(pill, stripLeadingPictographs(tools.get(i)));
+                }
             }
+            boundMessageId = msgId;
+            boundToolCount = newCount;
         }
     }
 }

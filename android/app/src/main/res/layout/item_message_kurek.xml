@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Kurek message: left-aligned, never wider than 82% of the row (the guideline). 4dp above and below
-     the root give the 8dp between messages. -->
+<!-- Kurek message: left-aligned, M3 surfaceContainer bubble, max 82% width. -->
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -15,7 +14,7 @@
         android:orientation="vertical"
         app:layout_constraintGuide_percent="0.82" />
 
-    <!-- Tool calls, one quiet row each, above the reply -->
+    <!-- Tool calls, one quiet monospace row each, above the reply -->
     <LinearLayout
         android:id="@+id/layoutToolCalls"
         android:layout_width="wrap_content"

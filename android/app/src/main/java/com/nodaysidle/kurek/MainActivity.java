@@ -1,15 +1,19 @@
 package com.nodaysidle.kurek;
 
 import android.Manifest;
-import android.graphics.Color;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -17,16 +21,19 @@ import android.speech.tts.TextToSpeech;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.Chronometer;
 import android.widget.EditText;
 import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
-import androidx.annotation.NonNull;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.SystemBarStyle;
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.SwitchCompat;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
@@ -35,34 +42,52 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.LinearSmoothScroller;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.SimpleItemAnimator;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.materialswitch.MaterialSwitch;
+import com.google.android.material.textfield.TextInputEditText;
+import com.google.android.material.textfield.TextInputLayout;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends AppCompatActivity {
     private static final int REQ_RECORD_AUDIO = 1001;
     private static final int REQ_LIVE_AUDIO = 1002;
-    private static final String PREFS_NAME = "kurek_prefs";
-    private static final String KEY_HOST = "kurek_host";
-    private static final String KEY_PORT = "kurek_port";
-    private static final String KEY_TOKEN = "kurek_token";
-    private static final String KEY_ASKED_NOTIFICATIONS = "kurek_asked_notifications";
-    private static final String KEY_SPEAK_OUT_LOUD = "kurek_speak_out_loud";
+    private static final int DEFAULT_PORT = 8790;
+    private static final int LEVEL_PROGRESS_MAX = 1000;
 
     private RecyclerView recyclerChat;
     private ChatAdapter chatAdapter;
     private List<ChatMessage> messageList;
     private EditText editPrompt;
     private ImageButton btnSend, btnMic, btnSettings, btnSpeaker;
-    private TextView txtStatus, txtHostLabel;
+    private TextView txtStatus, txtHostLabel, chipLive;
     private View statusDot;
-    private Vibrator vibrator;
 
+    // Live hands-free voice assistant panel views
+    private View liveVoicePanel;
+    private View livePhaseBadge;
+    private View livePhaseDot;
+    private TextView txtLivePhase;
+    private Chronometer liveChronometer;
+    private ProgressBar liveAudioLevel;
+    private View btnLiveMute;
+    private ImageView iconLiveMute;
+    private TextView txtLiveMute;
+    private View btnLiveRoute;
+    private ImageView iconLiveRoute;
+    private TextView txtLiveRoute;
+    private View btnLiveEnd;
+    private View btnLiveInterrupt;
+
+    private Vibrator vibrator;
     private SpeechRecognizer speechRecognizer;
     private boolean isListeningSpeech = false;
-    private String dictationBase = ""; // what was typed in the field when listening began
+    private String dictationBase = "";
 
     private TextToSpeech tts;
     private boolean isTtsInitialized = false;
@@ -70,29 +95,32 @@ public class MainActivity extends AppCompatActivity {
     private AudioQueuePlayer audioPlayer;
 
     private final KurekClient client = new KurekClient();
-    // After an error the status is re-checked at 2 s, 5 s and 15 s, then left alone. A prompt is never resent.
     private static final int[] RECHECK_DELAYS_MS = {2000, 5000, 15000};
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Handler recheckHandler = new Handler(Looper.getMainLooper());
     private int recheckGen = 0;
-    private TextView chipLive;
+
+    private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
+    private final List<String> pendingLiveTools = new ArrayList<>();
+
     private String host = "";
-    private int port = 8790;
+    private int port = DEFAULT_PORT;
     private String token = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // The theme is light whatever the system setting is, so pin dark system-bar icons.
-        // The dark scrim only applies where the navigation bar cannot show dark icons (API 26).
-        EdgeToEdge.enable(this, SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                SystemBarStyle.light(Color.TRANSPARENT, Color.argb(0x80, 0x1B, 0x1C, 0x1A)));
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
+        // Material 3 dark surfaces: pin light icons on transparent status and navigation bars.
+        EdgeToEdge.enable(this,
+                SystemBarStyle.dark(Color.TRANSPARENT),
+                SystemBarStyle.dark(Color.TRANSPARENT));
+        if (Build.VERSION.SDK_INT >= 29) {
             getWindow().setNavigationBarContrastEnforced(false);
         }
         setContentView(R.layout.activity_main);
         applyWindowInsets();
 
-        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        vibrator = resolveVibrator();
         audioPlayer = new AudioQueuePlayer(this);
         loadPreferences();
 
@@ -106,7 +134,7 @@ public class MainActivity extends AppCompatActivity {
         CameraAlertService.startIfConfigured(this);
     }
 
-    /** Top bar grows under the status bar, input bar sits above the gesture bar or the keyboard. */
+    /** Top bar draws under the status bar; input bar sits above gesture nav or IME with zero overlap. */
     private void applyWindowInsets() {
         View root = findViewById(R.id.root);
         View header = findViewById(R.id.headerLayout);
@@ -126,23 +154,31 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private boolean isUiAlive() {
+        return !isFinishing() && !isDestroyed();
+    }
+
+    private void runOnUiIfAlive(Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (isUiAlive()) action.run();
+        } else {
+            mainHandler.post(() -> {
+                if (isUiAlive()) action.run();
+            });
+        }
+    }
+
     private void loadPreferences() {
-        SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        host = sp.getString(KEY_HOST, "");
-        port = sp.getInt(KEY_PORT, 8790);
-        token = sp.getString(KEY_TOKEN, "");
-        speakOutLoud = sp.getBoolean(KEY_SPEAK_OUT_LOUD, false);
+        host = KurekPrefs.getHost(this);
+        port = KurekPrefs.getPort(this);
+        token = KurekPrefs.getToken(this);
+        speakOutLoud = KurekPrefs.isSpeakOutLoud(this);
         if (host == null) host = "";
         if (token == null) token = "";
     }
 
     private void savePreferences(String h, int p, String t, boolean speak) {
-        SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        sp.edit().putString(KEY_HOST, h)
-                .putInt(KEY_PORT, p)
-                .putString(KEY_TOKEN, t)
-                .putBoolean(KEY_SPEAK_OUT_LOUD, speak)
-                .apply();
+        KurekPrefs.save(this, h, p, t, speak);
         this.host = h;
         this.port = p;
         this.token = t;
@@ -152,13 +188,8 @@ public class MainActivity extends AppCompatActivity {
         CameraAlertService.startIfConfigured(this);
     }
 
-    private void savePreferences(String h, int p, String t) {
-        savePreferences(h, p, t, this.speakOutLoud);
-    }
-
     private boolean isConfigured() {
-        return host != null && !host.trim().isEmpty()
-                && token != null && !token.trim().isEmpty();
+        return KurekPrefs.isConfigured(this);
     }
 
     private void refreshConnectionUi() {
@@ -168,7 +199,9 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         txtHostLabel.setText(host);
-        pingServer();
+        if (LiveCallService.getState() == LiveCallService.State.IDLE) {
+            pingServer();
+        }
     }
 
     private void initViews() {
@@ -182,11 +215,26 @@ public class MainActivity extends AppCompatActivity {
         txtHostLabel = findViewById(R.id.txtHostLabel);
         statusDot = findViewById(R.id.statusDot);
 
+        liveVoicePanel = findViewById(R.id.liveVoicePanel);
+        livePhaseBadge = findViewById(R.id.livePhaseBadge);
+        livePhaseDot = findViewById(R.id.livePhaseDot);
+        txtLivePhase = findViewById(R.id.txtLivePhase);
+        liveChronometer = findViewById(R.id.liveChronometer);
+        liveAudioLevel = findViewById(R.id.liveAudioLevel);
+        btnLiveMute = findViewById(R.id.btnLiveMute);
+        iconLiveMute = findViewById(R.id.iconLiveMute);
+        txtLiveMute = findViewById(R.id.txtLiveMute);
+        btnLiveRoute = findViewById(R.id.btnLiveRoute);
+        iconLiveRoute = findViewById(R.id.iconLiveRoute);
+        txtLiveRoute = findViewById(R.id.txtLiveRoute);
+        btnLiveEnd = findViewById(R.id.btnLiveEnd);
+        btnLiveInterrupt = findViewById(R.id.btnLiveInterrupt);
+
         updateSpeakerButtonUi();
 
         chipLive = findViewById(R.id.chipLive);
         chipLive.setOnClickListener(v -> toggleLive());
-        findViewById(R.id.btnTerminal).setOnClickListener(v -> dispatchUserPrompt("Open herdr on my workstation."));
+        findViewById(R.id.btnTerminal).setOnClickListener(v -> dispatchUserPrompt("Open ghostty on my workstation."));
         findViewById(R.id.chipCamera).setOnClickListener(v -> dispatchUserPrompt("Check the entrance camera right now."));
         findViewById(R.id.chipSysStatus).setOnClickListener(v -> dispatchUserPrompt("Tell me my workstation's system activity: CPU load, memory, and temperatures."));
         findViewById(R.id.chipProjects).setOnClickListener(v -> dispatchUserPrompt("List all active projects in my nodaysidle vault"));
@@ -200,18 +248,22 @@ public class MainActivity extends AppCompatActivity {
         lm.setStackFromEnd(true);
         recyclerChat.setLayoutManager(lm);
         recyclerChat.setAdapter(chatAdapter);
+        RecyclerView.ItemAnimator animator = recyclerChat.getItemAnimator();
+        if (animator instanceof SimpleItemAnimator) {
+            ((SimpleItemAnimator) animator).setSupportsChangeAnimations(false);
+        }
 
         String welcomeText = isConfigured()
                 ? "Kurek Remote ready. Speak or type instructions for your Arch workstation."
-                : "Set your workstation host and remote token in Settings (gear icon) before sending prompts.";
+                : "Set your workstation host and remote token in Settings before sending prompts.";
         ChatMessage welcome = new ChatMessage(ChatMessage.TYPE_KUREK, welcomeText, getTime());
         messageList.add(welcome);
         chatAdapter.notifyItemInserted(0);
     }
 
-    /** Scrolls so the bottom of the newest item, timestamp included, sits at the padded bottom edge,
-     *  also when that item is taller than the list (the default would line up its top instead). */
+    /** Scrolls so the bottom of the newest item, timestamp included, sits at the padded bottom edge. */
     private void scrollToLatest() {
+        if (!isUiAlive() || recyclerChat == null || chatAdapter == null) return;
         int last = chatAdapter.getItemCount() - 1;
         RecyclerView.LayoutManager lm = recyclerChat.getLayoutManager();
         if (last < 0 || lm == null) return;
@@ -252,10 +304,35 @@ public class MainActivity extends AppCompatActivity {
 
         btnSpeaker.setOnClickListener(v -> toggleSpeakOutLoud());
         btnSettings.setOnClickListener(v -> showSettingsDialog());
+
+        btnLiveMute.setOnClickListener(v -> {
+            if (LiveCallService.getState() == LiveCallService.State.IDLE) return;
+            triggerHaptic(30);
+            startService(LiveCallService.toggleMuteIntent(this));
+        });
+
+        btnLiveRoute.setOnClickListener(v -> {
+            if (LiveCallService.getState() == LiveCallService.State.IDLE) return;
+            triggerHaptic(30);
+            startService(LiveCallService.cycleRouteIntent(this));
+        });
+
+        btnLiveInterrupt.setOnClickListener(v -> {
+            if (LiveCallService.getState() == LiveCallService.State.IDLE) return;
+            triggerHaptic(40);
+            startService(LiveCallService.interruptIntent(this));
+        });
+
+        btnLiveEnd.setOnClickListener(v -> {
+            if (LiveCallService.getState() == LiveCallService.State.IDLE) return;
+            triggerHaptic(40);
+            startService(LiveCallService.stopIntent(this));
+        });
     }
 
     private void setupTts() {
         tts = new TextToSpeech(this, status -> {
+            if (!isUiAlive() || tts == null) return;
             if (status == TextToSpeech.SUCCESS) {
                 isTtsInitialized = true;
                 try {
@@ -263,33 +340,36 @@ public class MainActivity extends AppCompatActivity {
                     if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                         tts.setLanguage(Locale.US);
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                }
             }
         });
     }
 
     private void toggleSpeakOutLoud() {
         speakOutLoud = !speakOutLoud;
-        SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        sp.edit().putBoolean(KEY_SPEAK_OUT_LOUD, speakOutLoud).apply();
+        KurekPrefs.setSpeakOutLoud(this, speakOutLoud);
         updateSpeakerButtonUi();
         triggerHaptic(40);
         if (!speakOutLoud) {
             stopAudio();
-            Toast.makeText(this, "xAI Voice: OFF", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.voice_toast_off, Toast.LENGTH_SHORT).show();
         } else {
-            Toast.makeText(this, "xAI Voice (Sal): ON", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.voice_toast_on, Toast.LENGTH_SHORT).show();
         }
     }
 
     private void updateSpeakerButtonUi() {
         if (btnSpeaker != null) {
             btnSpeaker.setImageResource(speakOutLoud ? R.drawable.ic_volume_up : R.drawable.ic_volume_off);
+            btnSpeaker.setBackgroundResource(speakOutLoud
+                    ? R.drawable.bg_tonal_icon_button_active
+                    : R.drawable.bg_tonal_icon_button);
         }
     }
 
     private void speakText(String text) {
-        if (!speakOutLoud || !isTtsInitialized || tts == null || text == null) return;
+        if (!speakOutLoud || !isTtsInitialized || tts == null || text == null || !isUiAlive()) return;
         String clean = text.replaceAll("[*#`_~]", "").trim();
         if (clean.isEmpty()) return;
         tts.speak(clean, TextToSpeech.QUEUE_ADD, null, "kurek_utt_" + System.currentTimeMillis());
@@ -313,26 +393,35 @@ public class MainActivity extends AppCompatActivity {
             @Override public void onBeginningOfSpeech() {}
             @Override public void onRmsChanged(float rmsdB) {}
             @Override public void onBufferReceived(byte[] buffer) {}
-            @Override public void onEndOfSpeech() { setListeningState(false); }
-            @Override public void onError(int error) {
-                setListeningState(false);
-                // Whatever is already in the field, including partial text, stays as it is.
-                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                    Toast.makeText(MainActivity.this, "Did not catch that", Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(MainActivity.this, "Voice error: " + error, Toast.LENGTH_SHORT).show();
-                }
+            @Override
+            public void onEndOfSpeech() {
+                runOnUiIfAlive(() -> setListeningState(false));
+            }
+            @Override
+            public void onError(int error) {
+                runOnUiIfAlive(() -> {
+                    setListeningState(false);
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        Toast.makeText(MainActivity.this, "Did not catch that", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(MainActivity.this, "Voice error: " + error, Toast.LENGTH_SHORT).show();
+                    }
+                });
             }
             @Override
             public void onResults(Bundle results) {
-                setListeningState(false);
-                String text = firstMatch(results);
-                if (text != null) showDictation(text); // the owner presses Send himself
+                runOnUiIfAlive(() -> {
+                    setListeningState(false);
+                    String text = firstMatch(results);
+                    if (text != null) showDictation(text);
+                });
             }
             @Override
             public void onPartialResults(Bundle partialResults) {
-                String text = firstMatch(partialResults);
-                if (text != null) showDictation(text);
+                runOnUiIfAlive(() -> {
+                    String text = firstMatch(partialResults);
+                    if (text != null) showDictation(text);
+                });
             }
             @Override public void onEvent(int eventType, Bundle params) {}
         });
@@ -344,7 +433,7 @@ public class MainActivity extends AppCompatActivity {
         return matches == null || matches.isEmpty() ? null : matches.get(0);
     }
 
-    /** Shows the recognised text after what was typed before listening began, cursor at the end. */
+    /** Shows recognised text after what was typed before listening began, cursor at the end. */
     private void showDictation(String text) {
         String base = dictationBase.replaceAll("\\s+$", "");
         editPrompt.setText(base.isEmpty() ? text : base + " " + text);
@@ -361,7 +450,6 @@ public class MainActivity extends AppCompatActivity {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault());
-            // Some recogniser services ignore the silence and minimum-length hints.
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 6000L);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 6000L);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2000L);
@@ -376,8 +464,8 @@ public class MainActivity extends AppCompatActivity {
     private void setListeningState(boolean listening) {
         isListeningSpeech = listening;
         btnMic.setBackgroundResource(listening ? R.drawable.bg_mic_button_active : R.drawable.bg_mic_button);
-        btnMic.setImageTintList(android.content.res.ColorStateList.valueOf(
-                getColor(listening ? R.color.on_accent : R.color.text)));
+        btnMic.setImageTintList(ColorStateList.valueOf(
+                getColor(listening ? R.color.on_error_container : R.color.on_surface)));
     }
 
     private void dispatchUserPrompt(String prompt) {
@@ -405,81 +493,88 @@ public class MainActivity extends AppCompatActivity {
         setStatusState("Thinking", getColor(R.color.warn));
 
         final StringBuilder streamedContent = new StringBuilder();
-        final int[] streamedSentencesCount = new int[]{0};
-        final boolean[] receivedAudioChunk = new boolean[]{false};
+        final AtomicBoolean receivedAudioChunk = new AtomicBoolean(false);
 
         client.sendPrompt(host, port, token, prompt, speakOutLoud, new KurekClient.Callback() {
             @Override
             public void onToolCalled(String toolDescription) {
-                triggerHaptic(20);
-                kurekMsg.addToolCall(toolDescription);
-                chatAdapter.notifyItemChanged(kurekPos);
+                runOnUiIfAlive(() -> {
+                    triggerHaptic(20);
+                    kurekMsg.addToolCall(toolDescription);
+                    chatAdapter.notifyItemChanged(kurekPos);
+                });
             }
 
             @Override
             public void onAudio(byte[] audioBytes) {
-                receivedAudioChunk[0] = true;
-                if (speakOutLoud && audioPlayer != null) {
-                    audioPlayer.enqueue(audioBytes);
+                receivedAudioChunk.set(true);
+                if (speakOutLoud && isUiAlive()) {
+                    if (tts != null) {
+                        tts.stop();
+                    }
+                    if (audioPlayer != null) {
+                        audioPlayer.enqueue(audioBytes);
+                    }
                 }
             }
 
             @Override
             public void onSentence(String sentence) {
-                streamedSentencesCount[0]++;
-                if (streamedContent.length() > 0) streamedContent.append(" ");
-                streamedContent.append(sentence);
-                kurekMsg.setText(streamedContent.toString());
-                kurekMsg.setPending(false);
-                chatAdapter.notifyItemChanged(kurekPos);
-                scrollToLatest();
-
-                // Fallback to local TTS only if server didn't stream xAI audio chunks
-                if (speakOutLoud && !receivedAudioChunk[0]) {
-                    speakText(sentence);
-                }
+                runOnUiIfAlive(() -> {
+                    if (streamedContent.length() > 0) streamedContent.append(" ");
+                    streamedContent.append(sentence);
+                    kurekMsg.setText(streamedContent.toString());
+                    kurekMsg.setPending(false);
+                    chatAdapter.notifyItemChanged(kurekPos);
+                    scrollToLatest();
+                });
             }
 
             @Override
             public void onDone(String fullReply) {
-                triggerHaptic(50);
-                String finalText = fullReply.isEmpty() ? (streamedContent.length() > 0 ? streamedContent.toString() : "Action completed.") : fullReply;
-                kurekMsg.setText(finalText);
-                kurekMsg.setPending(false);
-                chatAdapter.notifyItemChanged(kurekPos);
-                scrollToLatest();
-                setStatusState("Online", getColor(R.color.accent));
+                runOnUiIfAlive(() -> {
+                    triggerHaptic(50);
+                    String finalText = fullReply.isEmpty()
+                            ? (streamedContent.length() > 0 ? streamedContent.toString() : "Action completed.")
+                            : fullReply;
+                    kurekMsg.setText(finalText);
+                    kurekMsg.setPending(false);
+                    chatAdapter.notifyItemChanged(kurekPos);
+                    scrollToLatest();
+                    if (LiveCallService.getState() == LiveCallService.State.IDLE) {
+                        setStatusState("Online", getColor(R.color.primary));
+                    }
 
-                if (speakOutLoud && streamedSentencesCount[0] == 0 && !receivedAudioChunk[0]) {
-                    speakText(finalText);
-                }
+                    if (speakOutLoud && !receivedAudioChunk.get()) {
+                        speakText(finalText);
+                    }
+                });
             }
 
             @Override
             public void onError(String error) {
-                if (streamedContent.length() > 0) {
-                    // Keep what already streamed; the error goes in a separate row below it.
-                    // Appended at the end so the positions held by other pending replies stay valid.
-                    kurekMsg.setPending(false);
-                    chatAdapter.notifyItemChanged(kurekPos);
-                    messageList.add(new ChatMessage(ChatMessage.TYPE_KUREK, "Error: " + error, getTime()));
-                    chatAdapter.notifyItemInserted(messageList.size() - 1);
-                    scrollToLatest();
-                } else {
-                    kurekMsg.setText("Error: " + error);
-                    kurekMsg.setPending(false);
-                    chatAdapter.notifyItemChanged(kurekPos);
-                }
-                if (error != null && error.startsWith("Still finishing")) {
-                    // The daemon is busy with the previous request; the connection itself is fine.
-                    setStatusState("Busy", getColor(R.color.warn));
-                } else {
-                    setStatusState("Error", getColor(R.color.error));
-                }
-                recheckAfterError();
-                if (speakOutLoud && !receivedAudioChunk[0]) {
-                    speakText("Error: " + error);
-                }
+                runOnUiIfAlive(() -> {
+                    if (streamedContent.length() > 0) {
+                        kurekMsg.setPending(false);
+                        chatAdapter.notifyItemChanged(kurekPos);
+                        messageList.add(new ChatMessage(ChatMessage.TYPE_KUREK, "Error: " + error, getTime()));
+                        chatAdapter.notifyItemInserted(messageList.size() - 1);
+                        scrollToLatest();
+                    } else {
+                        kurekMsg.setText("Error: " + error);
+                        kurekMsg.setPending(false);
+                        chatAdapter.notifyItemChanged(kurekPos);
+                    }
+                    if (error != null && error.startsWith("Still finishing")) {
+                        setStatusState("Busy", getColor(R.color.warn));
+                    } else {
+                        setStatusState("Error", getColor(R.color.error));
+                    }
+                    recheckAfterError();
+                    if (speakOutLoud && !receivedAudioChunk.get()) {
+                        speakText("Error: " + error);
+                    }
+                });
             }
         });
     }
@@ -497,19 +592,25 @@ public class MainActivity extends AppCompatActivity {
     private void scheduleRecheck(int gen, int step) {
         if (step >= RECHECK_DELAYS_MS.length) return;
         recheckHandler.postDelayed(() -> {
-            if (gen != recheckGen || !isConfigured()) return;
+            if (!isUiAlive() || gen != recheckGen || !isConfigured()) return;
             client.checkStatus(host, port, token, new KurekClient.StatusCallback() {
                 @Override
                 public void onStatus(String state) {
-                    if (gen != recheckGen) return;
-                    setStatusState("Online", getColor(R.color.accent));
+                    runOnUiIfAlive(() -> {
+                        if (gen != recheckGen) return;
+                        if (LiveCallService.getState() == LiveCallService.State.IDLE) {
+                            setStatusState("Online", getColor(R.color.primary));
+                        }
+                    });
                 }
 
                 @Override
                 public void onError() {
-                    if (gen != recheckGen) return;
-                    setStatusState("Offline", getColor(R.color.offline));
-                    scheduleRecheck(gen, step + 1);
+                    runOnUiIfAlive(() -> {
+                        if (gen != recheckGen) return;
+                        setStatusState("Offline", getColor(R.color.offline));
+                        scheduleRecheck(gen, step + 1);
+                    });
                 }
             });
         }, RECHECK_DELAYS_MS[step]);
@@ -523,34 +624,55 @@ public class MainActivity extends AppCompatActivity {
         client.checkStatus(host, port, token, new KurekClient.StatusCallback() {
             @Override
             public void onStatus(String state) {
-                setStatusState("Online", getColor(R.color.accent));
+                runOnUiIfAlive(() -> {
+                    if (LiveCallService.getState() == LiveCallService.State.IDLE) {
+                        setStatusState("Online", getColor(R.color.primary));
+                    }
+                });
             }
 
             @Override
             public void onError() {
-                setStatusState("Offline", getColor(R.color.offline));
+                runOnUiIfAlive(() -> {
+                    if (LiveCallService.getState() == LiveCallService.State.IDLE) {
+                        setStatusState("Offline", getColor(R.color.offline));
+                    }
+                });
             }
         });
     }
 
     private void setStatusState(String text, int dotColor) {
+        if (!isUiAlive()) return;
         txtStatus.setText(text);
-        statusDot.setBackgroundTintList(android.content.res.ColorStateList.valueOf(dotColor));
+        statusDot.setBackgroundTintList(ColorStateList.valueOf(dotColor));
+    }
+
+    @SuppressWarnings("deprecation")
+    private Vibrator resolveVibrator() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            return vm != null ? vm.getDefaultVibrator() : null;
+        }
+        return (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
     }
 
     private void triggerHaptic(int ms) {
-        if (vibrator != null) {
-            vibrator.vibrate(android.os.VibrationEffect.createOneShot(ms, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+        if (vibrator != null && vibrator.hasVibrator()) {
+            vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
         }
     }
 
     private void showSettingsDialog() {
+        if (!isUiAlive()) return;
         View dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null);
-        EditText eHost = dialogView.findViewById(R.id.editHost);
-        EditText ePort = dialogView.findViewById(R.id.editPort);
-        EditText eToken = dialogView.findViewById(R.id.editToken);
-        SwitchCompat switchSpeak = dialogView.findViewById(R.id.switchSpeakOutLoud);
-        TextView btnSave = dialogView.findViewById(R.id.btnSaveSettings);
+        TextInputLayout tilHost = dialogView.findViewById(R.id.tilHost);
+        TextInputLayout tilPort = dialogView.findViewById(R.id.tilPort);
+        TextInputLayout tilToken = dialogView.findViewById(R.id.tilToken);
+        TextInputEditText eHost = dialogView.findViewById(R.id.editHost);
+        TextInputEditText ePort = dialogView.findViewById(R.id.editPort);
+        TextInputEditText eToken = dialogView.findViewById(R.id.editToken);
+        MaterialSwitch switchSpeak = dialogView.findViewById(R.id.switchSpeakOutLoud);
 
         eHost.setText(host);
         ePort.setText(String.valueOf(port));
@@ -559,35 +681,62 @@ public class MainActivity extends AppCompatActivity {
             switchSpeak.setChecked(speakOutLoud);
         }
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.settings_title)
                 .setView(dialogView)
+                .setNegativeButton(R.string.settings_cancel, null)
+                .setPositiveButton(R.string.settings_save, null)
                 .create();
 
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_dialog);
-        }
-
-        btnSave.setOnClickListener(v -> {
-            String newHost = eHost.getText().toString().trim();
-            int newPort = 8790;
-            try { newPort = Integer.parseInt(ePort.getText().toString().trim()); } catch (Exception ignored) {}
-            String newToken = eToken.getText().toString().trim();
-            boolean newSpeak = switchSpeak != null && switchSpeak.isChecked();
-
-            if (newHost.isEmpty() || newToken.isEmpty()) {
-                Toast.makeText(this, "Host and token are required", Toast.LENGTH_LONG).show();
-                return;
-            }
-            savePreferences(newHost, newPort, newToken, newSpeak);
-            dialog.dismiss();
-            Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();
-        });
-
         dialog.show();
+
+        Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (positive != null) {
+            positive.setOnClickListener(v -> {
+                tilHost.setError(null);
+                tilPort.setError(null);
+                tilToken.setError(null);
+
+                String newHost = eHost.getText() == null ? "" : eHost.getText().toString().trim();
+                String portStr = ePort.getText() == null ? "" : ePort.getText().toString().trim();
+                String newToken = eToken.getText() == null ? "" : eToken.getText().toString().trim();
+                boolean newSpeak = switchSpeak != null && switchSpeak.isChecked();
+
+                boolean valid = true;
+                if (newHost.isEmpty()) {
+                    tilHost.setError("Host is required");
+                    valid = false;
+                }
+                int newPort = DEFAULT_PORT;
+                if (!portStr.isEmpty()) {
+                    try {
+                        newPort = Integer.parseInt(portStr);
+                        if (newPort < 1 || newPort > 65535) {
+                            tilPort.setError("Port must be 1-65535");
+                            valid = false;
+                        }
+                    } catch (NumberFormatException ex) {
+                        tilPort.setError("Invalid port");
+                        valid = false;
+                    }
+                }
+                if (newToken.isEmpty()) {
+                    tilToken.setError("Token is required");
+                    valid = false;
+                }
+                if (!valid) return;
+
+                savePreferences(newHost, newPort, newToken, newSpeak);
+                dialog.dismiss();
+                Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();
+            });
+        }
     }
 
     private String getTime() {
-        return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+        synchronized (timeFormat) {
+            return timeFormat.format(new Date());
+        }
     }
 
     @Override
@@ -613,13 +762,11 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         boolean needMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED;
-        SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        // Ask for notifications once; the call works without them, the End control just isn't shown.
-        boolean needNotif = android.os.Build.VERSION.SDK_INT >= 33
-                && !sp.getBoolean(KEY_ASKED_NOTIFICATIONS, false)
+        boolean needNotif = Build.VERSION.SDK_INT >= 33
+                && !KurekPrefs.hasAskedNotifications(this)
                 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
         if (needNotif) {
-            sp.edit().putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply();
+            KurekPrefs.markAskedNotifications(this);
         }
         if (needMic || needNotif) {
             List<String> ask = new ArrayList<>();
@@ -628,23 +775,121 @@ public class MainActivity extends AppCompatActivity {
             ActivityCompat.requestPermissions(this, ask.toArray(new String[0]), REQ_LIVE_AUDIO);
             return;
         }
+        client.cancelActivePrompt();
         stopAudio();
         triggerHaptic(40);
         ContextCompat.startForegroundService(this, LiveCallService.startIntent(this));
     }
 
     private void applyLiveState(LiveCallService.State state) {
+        if (!isUiAlive()) return;
         switch (state) {
             case CONNECTING:
                 chipLive.setText(R.string.live_connecting);
-                setStatusState("Connecting", getColor(R.color.warn));
+                chipLive.setBackgroundResource(R.drawable.bg_chip_connecting);
+                chipLive.setTextColor(getColor(R.color.warn));
+                setStatusState(getString(R.string.live_connecting), getColor(R.color.warn));
+                liveVoicePanel.setVisibility(View.VISIBLE);
+                liveChronometer.stop();
+                liveChronometer.setVisibility(View.GONE);
+                liveAudioLevel.setProgress(0);
+                setPhaseBadge(R.string.live_connecting, R.color.warn, R.color.warn_container, R.color.warn);
+                btnLiveInterrupt.setVisibility(View.GONE);
                 break;
+
             case LIVE:
                 chipLive.setText(R.string.live_end_chip);
-                setStatusState("Live", getColor(R.color.accent));
+                chipLive.setBackgroundResource(R.drawable.bg_chip_active);
+                chipLive.setTextColor(getColor(R.color.on_primary_container));
+                setStatusState(getString(R.string.status_voice_active), getColor(R.color.primary));
+                liveVoicePanel.setVisibility(View.VISIBLE);
+                long base = LiveCallService.getLiveBase();
+                liveChronometer.setBase(base > 0L ? base : SystemClock.elapsedRealtime());
+                liveChronometer.setVisibility(View.VISIBLE);
+                liveChronometer.start();
+                applyVoicePhase(LiveCallService.getPhase());
+                scrollToLatest();
                 break;
+
             default:
                 chipLive.setText(R.string.preset_live);
+                chipLive.setBackgroundResource(R.drawable.bg_chip);
+                chipLive.setTextColor(getColor(R.color.on_surface));
+                liveChronometer.stop();
+                liveChronometer.setVisibility(View.GONE);
+                liveAudioLevel.setProgress(0);
+                liveVoicePanel.setVisibility(View.GONE);
+                btnLiveInterrupt.setVisibility(View.GONE);
+                pendingLiveTools.clear();
+                break;
+        }
+    }
+
+    private void applyVoicePhase(LiveCallService.VoicePhase phase) {
+        if (!isUiAlive()) return;
+        if (LiveCallService.getState() != LiveCallService.State.LIVE) return;
+
+        if (phase == null) phase = LiveCallService.VoicePhase.IDLE;
+        switch (phase) {
+            case LISTENING:
+                setPhaseBadge(R.string.live_listening, R.color.primary, R.color.primary_container, R.color.on_primary_container);
+                btnLiveInterrupt.setVisibility(View.GONE);
+                break;
+            case THINKING:
+                setPhaseBadge(R.string.live_thinking, R.color.warn, R.color.warn_container, R.color.warn);
+                btnLiveInterrupt.setVisibility(View.VISIBLE);
+                break;
+            case SPEAKING:
+                setPhaseBadge(R.string.live_speaking, R.color.primary, R.color.primary_container, R.color.on_primary_container);
+                btnLiveInterrupt.setVisibility(View.VISIBLE);
+                break;
+            default:
+                setPhaseBadge(R.string.status_voice_active, R.color.primary, R.color.surface_container_highest, R.color.on_surface);
+                btnLiveInterrupt.setVisibility(View.GONE);
+                break;
+        }
+    }
+
+    private void setPhaseBadge(int labelRes, int dotColorRes, int badgeBgRes, int textColorRes) {
+        txtLivePhase.setText(labelRes);
+        txtLivePhase.setTextColor(getColor(textColorRes));
+        livePhaseDot.setBackgroundTintList(ColorStateList.valueOf(getColor(dotColorRes)));
+        livePhaseBadge.setBackgroundTintList(ColorStateList.valueOf(getColor(badgeBgRes)));
+    }
+
+    private void updateAudioLevel(float level) {
+        if (!isUiAlive() || liveAudioLevel == null) return;
+        if (Float.isNaN(level) || Float.isInfinite(level)) level = 0f;
+        float clamped = Math.max(0f, Math.min(1f, level));
+        int target = Math.round(clamped * LEVEL_PROGRESS_MAX);
+        liveAudioLevel.setProgress(target);
+    }
+
+    private void applyMutedState(boolean muted) {
+        if (!isUiAlive()) return;
+        btnLiveMute.setBackgroundResource(muted ? R.drawable.bg_live_control_warn : R.drawable.bg_live_control);
+        iconLiveMute.setImageResource(muted ? R.drawable.ic_mic_off : R.drawable.ic_mic);
+        int fg = getColor(muted ? R.color.warn : R.color.on_surface);
+        iconLiveMute.setImageTintList(ColorStateList.valueOf(fg));
+        txtLiveMute.setText(muted ? R.string.live_muted : R.string.live_mute);
+        txtLiveMute.setTextColor(fg);
+    }
+
+    private void applyRouteState(LiveCallService.AudioRoute route) {
+        if (!isUiAlive()) return;
+        if (route == null) route = LiveCallService.AudioRoute.SPEAKER;
+        switch (route) {
+            case BLUETOOTH:
+                iconLiveRoute.setImageResource(R.drawable.ic_bluetooth_audio);
+                txtLiveRoute.setText(R.string.live_route_bluetooth);
+                break;
+            case EARPIECE:
+                iconLiveRoute.setImageResource(R.drawable.ic_earpiece);
+                txtLiveRoute.setText(R.string.live_route_earpiece);
+                break;
+            default:
+                iconLiveRoute.setImageResource(R.drawable.ic_speaker);
+                txtLiveRoute.setText(R.string.live_route_speaker);
                 break;
         }
     }
@@ -652,28 +897,54 @@ public class MainActivity extends AppCompatActivity {
     private final LiveCallService.Listener liveListener = new LiveCallService.Listener() {
         @Override
         public void onStateChanged(LiveCallService.State state) {
-            applyLiveState(state);
-            if (state == LiveCallService.State.IDLE) pingServer();
+            runOnUiIfAlive(() -> {
+                applyLiveState(state);
+                if (state == LiveCallService.State.IDLE) pingServer();
+            });
+        }
+
+        @Override
+        public void onPhaseChanged(LiveCallService.VoicePhase phase) {
+            runOnUiIfAlive(() -> applyVoicePhase(phase));
+        }
+
+        @Override
+        public void onAudioLevel(float level) {
+            runOnUiIfAlive(() -> updateAudioLevel(level));
+        }
+
+        @Override
+        public void onMutedChanged(boolean muted) {
+            runOnUiIfAlive(() -> applyMutedState(muted));
+        }
+
+        @Override
+        public void onRouteChanged(LiveCallService.AudioRoute route) {
+            runOnUiIfAlive(() -> applyRouteState(route));
         }
 
         @Override
         public void onUserText(String text) {
-            appendLiveMessage(ChatMessage.TYPE_USER, text);
+            runOnUiIfAlive(() -> appendLiveMessage(ChatMessage.TYPE_USER, text));
         }
 
         @Override
         public void onKurekText(String text) {
-            appendLiveMessage(ChatMessage.TYPE_KUREK, text);
+            runOnUiIfAlive(() -> appendLiveMessage(ChatMessage.TYPE_KUREK, text));
         }
 
         @Override
         public void onTool(String description) {
-            pendingLiveTools.add(description);
+            runOnUiIfAlive(() -> pendingLiveTools.add(description));
         }
 
         @Override
         public void onError(String message) {
-            Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            runOnUiIfAlive(() -> {
+                if (message != null && !message.isEmpty()) {
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                }
+            });
         }
     };
 
@@ -682,6 +953,9 @@ public class MainActivity extends AppCompatActivity {
         super.onStart();
         LiveCallService.addListener(liveListener);
         applyLiveState(LiveCallService.getState());
+        applyVoicePhase(LiveCallService.getPhase());
+        applyMutedState(LiveCallService.isMuted());
+        applyRouteState(LiveCallService.getAudioRoute());
     }
 
     @Override
@@ -693,13 +967,14 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         LiveCallService.removeListener(liveListener);
+        if (liveChronometer != null) {
+            liveChronometer.stop();
+        }
         super.onStop();
     }
 
-    // Tool calls arrive before Kurek's spoken answer; attach them to that answer.
-    private final List<String> pendingLiveTools = new ArrayList<>();
-
     private void appendLiveMessage(int type, String text) {
+        if (!isUiAlive() || text == null || text.trim().isEmpty()) return;
         ChatMessage msg = new ChatMessage(type, text, getTime());
         if (type == ChatMessage.TYPE_KUREK) {
             for (String t : pendingLiveTools) msg.addToolCall(t);
@@ -713,15 +988,21 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        cancelRecheck();
+        mainHandler.removeCallbacksAndMessages(null);
+        client.cancelActivePrompt();
         if (audioPlayer != null) {
-            audioPlayer.stop();
+            audioPlayer.release();
+            audioPlayer = null;
         }
         if (speechRecognizer != null) {
             speechRecognizer.destroy();
+            speechRecognizer = null;
         }
         if (tts != null) {
             tts.stop();
             tts.shutdown();
+            tts = null;
         }
         super.onDestroy();
     }

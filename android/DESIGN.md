@@ -1,47 +1,83 @@
 # Kurek Remote — Design Direction
 
-Source: the owner's own words (2026-10-27) plus their active Omarchy theme, **Nodaysidle Miasma**
-(`~/.local/state/omarchy/current/theme/colors.toml`). The app should feel like the phone end of
-their desktop, not a separate product.
+Source: the owner's own words plus their active Omarchy theme, **Nodaysidle Miasma**
+(`~/.local/state/omarchy/current/theme/colors.toml`). The app feels like the phone end of the
+desktop, not a separate product.
 
 ## Identity
-- A calm, minimal **terminal companion** for an Omarchy / Hyprland desktop.
+- A calm, minimal **terminal companion** and hands-free speaker voice assistant for an Omarchy / Hyprland desktop.
 - Quiet by default: one focal point per screen (the conversation), everything else defers.
-- **No emoji anywhere** in the UI (owner's rule). Use plain text labels and simple line icons only
-  where an icon is clearer than a word (send, mic, settings, speaker).
+- **No emoji anywhere** in the UI (owner's rule). Use plain text labels and clean vector icons only
+  where an icon is clearer than a word (send, mic, mute, speaker, bluetooth, interrupt, settings).
+- Live voice is styled and worded as a **hands-free speaker / car voice assistant** ("Voice mode",
+  "End voice", "Kurek voice active"), never a phone call.
 
 Dial: ENERGY 1 / RHYTHM 1 / MOTION 1
 
-## Palette (light, 0.2.5)
+## Material 3 Dark Tonal Surface System (Nodaysidle Miasma Dark, 0.3.0)
+Theme parent: `Theme.Material3.Dark.NoActionBar`. Never use pure `#000000` for primary surfaces;
+depth comes from sage-tinted tonal elevation steps and hairline `outlineVariant` borders.
+
 | Role | Hex | Use |
 |---|---|---|
-| background | `#F6F5F1` | window |
-| surface | `#FFFFFF` | header, input bar, Kurek messages, dialog |
-| surface-low | `#EEEDE8` | input field, tool-call rows |
-| outline | `#DAD7CF` | 1dp hairlines and borders |
-| text | `#1B1C1A` | primary text |
-| text-muted | `#5D605A` | secondary text |
-| accent | `#2E6B3A` | online dot, Send, primary action, focus ring |
-| accent-container | `#DDEBDD` | own messages |
-| warn / container | `#8A5A00` / `#F6E7C6` | Thinking, Busy, Connecting |
-| error / container | `#B3261E` / `#F9DEDC` | Error, error messages, recording |
-| offline | `#8B8E88` | Offline dot |
+| `surface` / `background` | `#111411` | window canvas |
+| `surfaceContainerLowest` | `#0C0F0C` | recessed voice meter track |
+| `surfaceContainerLow` | `#181C18` | quick preset chips |
+| `surfaceContainer` | `#1D221D` | top bar, bottom input bar, Kurek bubbles, home widget |
+| `surfaceContainerHigh` | `#252B25` | prompt input field, settings dialog, live voice panel |
+| `surfaceContainerHighest` | `#2F362F` | tool call pills, pressed chips, live voice controls |
+| `outline` | `#424B42` | focused/elevated borders |
+| `outlineVariant` | `#2E352E` | 1dp hairlines and subtle container strokes |
+| `onSurface` | `#E3E7E1` | primary text (>12:1 on `#111411`) |
+| `onSurfaceVariant` | `#A7B0A5` | secondary text, metadata (>6.5:1 on `#111411`) |
+| `primary` | `#88D096` | M3 dark desaturated sage green (online dot, send, active accents) |
+| `onPrimary` | `#0B3516` | icon/text on `primary` |
+| `primaryContainer` | `#1F4E29` | user message bubbles, active chips, tonal speaker-on state |
+| `onPrimaryContainer` | `#C9F0CE` | text/icon on `primaryContainer` |
+| `warn` / `warnContainer` | `#E6B86A` / `#3B2D12` | Thinking, Connecting, Busy, Muted, Interrupt control |
+| `error` / `errorContainer` / `onErrorContainer` | `#F2B8B5` / `#601410` / `#F9DEDC` | errors, error bubbles, End voice, active dictation |
+| `offline` | `#889087` | offline status dot |
 
-Light only, also when the system is in dark mode. The status word always shows next to the dot.
+Edge-to-edge dark bars use `SystemBarStyle.dark(Color.TRANSPARENT)` for both status and navigation
+bars (`windowLightStatusBar=false`, `windowLightNavigationBar=false`, `forceDarkAllowed=false`) so
+system icons stay light on dark surfaces. Insets apply `systemBars | displayCutout` to the top bar
+and `max(systemBars.bottom, ime.bottom)` to the bottom input bar with zero overlap.
 
 ## Typography
-- System sans for all text: 20sp medium title, 16sp body on a 22sp line, 14sp buttons and labels, 12sp meta.
-- JetBrains Mono only for what is technical: the host, tool names and timestamps.
-- Sentence case, no all-caps. No emoji anywhere; icons are vector drawables.
+- System sans for prose and controls:
+  - `TitleMedium`: 20sp medium (`Kurek` header title)
+  - `BodyLarge`: 16sp on a ~22sp line (message body, prompt input)
+  - `LabelLarge`: 14sp medium (chips, live voice controls, dialog labels)
+  - `LabelSmall`: 12sp (status text, compact captions)
+- **JetBrains Mono** strictly for technical metadata: workstation host, port/token fields, tool
+  names and arguments, message timestamps, and live voice chronometer.
+- Sentence case, no all-caps, no emoji anywhere.
 
 ## Layout
-- Top bar: `Kurek` title + connection status (dot + word + host) on the left; actions on the right:
-  speaker toggle, settings.
-- Preset row under the top bar, outlined pill chips: **Terminal** (herdr on the PC), **Open GrokBot**,
-  **System activity**, **Projects**, **Screen**, **Talk live**.
-- Conversation fills the screen. Tool calls stay visible inline as monospace lines, like log output.
-- Input bar at the bottom: text field, send, mic. Respects keyboard (IME) and gesture-nav insets.
-- Edge-to-edge with correct system-bar insets; tap targets at least 48dp.
+- **Top bar**: `surfaceContainer` with `Kurek` title, connection status (dot + word + mono host) on
+  the left; tonal speaker toggle (`btnSpeaker`) and settings button (`btnSettings`) on the right
+  (all `>=48dp`).
+- **Preset chip row**: outlined M3 pill chips (`Terminal`, `Check camera`, `System activity`,
+  `Projects`, `Screen`, `Voice mode`). `Voice mode` highlights with `warnContainer` while connecting
+  and `primaryContainer` while live.
+- **Conversation list**: M3 rounded bubbles (20dp corners, 6dp corner on speaker side: bottom-left
+  for Kurek, bottom-right for user). Tool calls render inline above replies as `surfaceContainerHighest`
+  monospace pills. Stays visible during hands-free voice mode so live transcripts and tool calls
+  stream in real time.
+- **Live Voice Assistant Panel** (docked above the bottom input bar while `LiveCallService` is
+  `CONNECTING` or `LIVE`):
+  - `surfaceContainerHigh` 20dp rounded card with phase badge + colored dot (`Connecting`, `Listening`,
+    `Thinking`, `Speaking`), mono chronometer, and subtle horizontal voice level bar (`onAudioLevel`).
+  - Large hands-free controls sized `>=56dp` (60dp primary row, 56dp full-width Interrupt bar) for
+    car-mount glancing and tapping: **Mute / Muted**, **Speaker / Bluetooth / Earpiece** route cycle,
+    **End voice** (`errorContainer`), and **Interrupt** (shown during `Thinking` / `Speaking` for
+    instant tap barge-in).
+- **Bottom input bar**: `surfaceContainer` with `surfaceContainerHigh` pill input field, 48dp Send
+  button (`primary`), and 48dp dictation Mic button.
+- **Settings dialog**: `MaterialAlertDialogBuilder` with outlined M3 `TextInputLayout` fields for
+  Host, Port, Token (password toggle), and `MaterialSwitch` for Speak out loud.
+- **Home widget**: 2x1 dark M3 `surfaceContainer` card matching the app palette and voice mode copy.
 
 ## Motion
-Hover/press feedback and state color changes only. No fades, bounces, or glows.
+Calm state transitions, ripple feedback, and live level metering only. No bounces, glows, or
+decorative animations.

@@ -54,7 +54,14 @@ from core.decision_client import (
     auto_screen_enabled,
     query_needs_screen,
 )
-from core.llm_client import brain_name, stream_deepseek_sentences
+from core.llm_client import (
+    brain_name,
+    flush_sentence_buffer,
+    pop_complete_sentence,
+    stream_deepseek,
+    stream_deepseek_sentences,
+)
+from core.live_voice import LiveVoiceManager, live_voice_enabled, resolve_live_port
 from core.tts import create_tts_player, set_announcer
 from core.stt import DeepgramSTT, FallbackSTT, OpenRouterSTT, STTError, WhisperSTT
 from core.action_loader import discover_actions
@@ -66,6 +73,106 @@ from core.proposals import propose
 from core.context import TOOL_NOTE, WHO_WINS, build_messages
 from memory.atomic_io import atomic_write_text
 from memory.paths import history_path, migrate_legacy_runtime_files
+
+_DEFAULT_STREAM_DEEPSEEK_SENTENCES = stream_deepseek_sentences
+_CLAUSE_END = re.compile(r"(?<=[,;:])\s+")
+
+
+def pop_first_clause(buffer: str, min_words: int = 7) -> tuple[str | None, str]:
+    """Pop the earliest sentence or clause boundary (comma/semicolon/colon after
+    ``min_words`` words) so live voice starts speaking quickly."""
+    sent, sent_rest = pop_complete_sentence(buffer)
+    sent_end = len(buffer) - len(sent_rest) if sent is not None else None
+
+    for match in _CLAUSE_END.finditer(buffer):
+        if sent_end is not None and sent_end <= match.end():
+            return sent, sent_rest
+        cand = buffer[: match.end()].strip()
+        if cand and len(cand.split()) >= min_words:
+            return cand, buffer[match.end() :]
+
+    return sent, sent_rest
+
+
+def _stream_deepseek_first_clause(
+    *,
+    messages: list,
+    tools: list | None = None,
+    tool_choice: str | None = None,
+    model: str = "deepseek-flash",
+    cancel_event: threading.Event | None = None,
+):
+    """Stream DeepSeek tokens, flushing the first spoken chunk on a clause boundary
+    and switching to full sentence boundaries afterwards. Checks ``cancel_event``
+    on every token so barge-in aborts the HTTP stream immediately."""
+    buffer = ""
+    full_response = ""
+    saw_token = False
+    emitted_first = False
+    truncated = None
+
+    for event in stream_deepseek(
+        messages=messages,
+        model=model,
+        tools=tools,
+        tool_choice=tool_choice,
+    ):
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        event_type = event.get("type")
+        if event_type in ("tool_calls", "error"):
+            yield event
+            return
+        if event_type == "token":
+            tok = event.get("token", "")
+            if tok and not saw_token:
+                saw_token = True
+                timing_mark("first_deepseek_token", once=True)
+            buffer += tok
+            full_response += tok
+
+            while not emitted_first:
+                chunk, buffer = pop_first_clause(buffer)
+                if chunk is None:
+                    break
+                emitted_first = True
+                timing_mark("first_deepseek_sentence", once=True)
+                yield {
+                    "type": "sentence",
+                    "sentence": chunk,
+                    "full_content": full_response,
+                }
+
+            if emitted_first:
+                chunk, buffer = pop_complete_sentence(buffer)
+                while chunk is not None:
+                    timing_mark("first_deepseek_sentence", once=True)
+                    yield {
+                        "type": "sentence",
+                        "sentence": chunk,
+                        "full_content": full_response,
+                    }
+                    chunk, buffer = pop_complete_sentence(buffer)
+        elif event_type == "done":
+            truncated = event.get("truncated")
+
+    if cancel_event is not None and cancel_event.is_set():
+        return
+
+    trailing = flush_sentence_buffer(buffer)
+    if trailing:
+        timing_mark("first_deepseek_sentence", once=True)
+        yield {
+            "type": "sentence",
+            "sentence": trailing,
+            "full_content": full_response,
+        }
+
+    done: dict = {"type": "done", "full_content": full_response.strip()}
+    if truncated:
+        done["truncated"] = truncated
+    yield done
+
 
 # Audio recording configuration
 SAMPLE_RATE = 16000
@@ -1096,7 +1203,11 @@ class KurekEngine:
         mute_speaker: bool = False,
         remote: bool = False,
         stream_audio: bool = False,
+        cancel_event: threading.Event | None = None,
+        first_clause: bool = False,
     ):
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         if not mute_speaker:
             local_speaking = self._speaker_lock.locked() or getattr(
                 self.tts, "is_playing", False
@@ -1123,6 +1234,9 @@ class KurekEngine:
         speaker_acquired = False
         my_speaker_epoch = self._speaker_epoch
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                self._end_cancelled_turn(user_prompt, [], callback)
+                return None
             if not mute_speaker:
                 if not self._speaker_lock.acquire(timeout=QUERY_WAIT_S):
                     self._report_busy(user_prompt, callback, mute_speaker)
@@ -1159,12 +1273,17 @@ class KurekEngine:
                     mute_speaker=mute_speaker,
                     remote=remote,
                     stream_audio=stream_audio,
+                    cancel_event=cancel_event,
+                    first_clause=first_clause,
                 )
             except Exception as e:
                 print(f"[Kurek] Unhandled query error: {e}", flush=True)
                 self._notify_failure("Something went wrong handling that request.")
+                cancelled = self._cancel_requested or (
+                    cancel_event is not None and cancel_event.is_set()
+                )
                 try:
-                    if not self._cancel_requested and not mute_speaker:
+                    if not cancelled and not mute_speaker:
                         self.set_state(KurekState.SPEAKING)
                         # enqueue, not speak: speak() drops the sentences already queued, cutting the reply.
                         self.tts.enqueue("Something went wrong handling that request.")
@@ -1181,7 +1300,11 @@ class KurekEngine:
                 # Wait for local TTS playback to drain outside _engine_lock so
                 # concurrent mute_speaker=True queries do not block or interrupt.
                 try:
-                    interrupted = lambda: self._cancel_requested or my_speaker_epoch != self._speaker_epoch  # noqa: E731
+                    interrupted = lambda: (  # noqa: E731
+                        self._cancel_requested
+                        or my_speaker_epoch != self._speaker_epoch
+                        or (cancel_event is not None and cancel_event.is_set())
+                    )
                     if not self._wait_speech(lambda: getattr(self.tts, "is_playing", False), interrupted) and not interrupted():
                         print(f"[Kurek] Speech made no progress for {TTS_STALL_S:g} s; stopped it.", flush=True)
                         self._notify_failure("Speech got stuck, so I stopped it.")
@@ -1216,7 +1339,13 @@ class KurekEngine:
             )
         return self.actions.run(fn_name, fn_args)
 
-    def _run_parallel_round(self, tool_calls: list, *, remote: bool) -> dict[int, str]:
+    def _run_parallel_round(
+        self,
+        tool_calls: list,
+        *,
+        remote: bool,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[int, str]:
         """Results by call index when a round has 2+ calls and every one is parallel_safe; {} otherwise,
         and the serial loop runs the round as before. Every call runs to the end, even after a cancel."""
         calls = []
@@ -1226,7 +1355,7 @@ class KurekEngine:
             if args is None or not parallel_safe(fn.get("name", ""), args):
                 return {}
             calls.append((fn.get("name", ""), args))
-        if len(calls) < 2 or self._cancel_requested:
+        if len(calls) < 2 or self._cancel_requested or (cancel_event is not None and cancel_event.is_set()):
             return {}
         qt = current_timing()  # pool threads have no clock of their own
 
@@ -1273,7 +1402,30 @@ class KurekEngine:
         mute_speaker: bool = False,
         remote: bool = False,
         stream_audio: bool = False,
+        cancel_event: threading.Event | None = None,
+        first_clause: bool = False,
     ):
+        def _is_cancelled() -> bool:
+            return self._cancel_requested or (
+                cancel_event is not None and cancel_event.is_set()
+            )
+
+        def _stream_chunks(*, messages: list, tools: list | None, tool_choice: str | None = None):
+            if first_clause and stream_deepseek_sentences is _DEFAULT_STREAM_DEEPSEEK_SENTENCES:
+                return _stream_deepseek_first_clause(
+                    messages=messages,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    model="deepseek-flash",
+                    cancel_event=cancel_event,
+                )
+            return stream_deepseek_sentences(
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                model="deepseek-flash",
+            )
+
         # Pending-confirmation shortcut. A short reply that is ONLY a yes/no
         # word or phrase resolves the waiting confirmation; anything else
         # ("notes...", "now...", "ok, what's...", "stop the music") is handled
@@ -1372,7 +1524,7 @@ class KurekEngine:
         turn_tools = list(self.openai_tools)
 
         for turn_idx in range(max_tool_turns):
-            if self._cancel_requested:
+            if _is_cancelled():
                 break
 
             tool_detected = False
@@ -1380,14 +1532,13 @@ class KurekEngine:
             flushed = False
             final_truncated = None
 
-            for ev in stream_deepseek_sentences(
+            for ev in _stream_chunks(
                 messages=messages,
                 # Final round: forbid tool calls so the model has to answer.
                 tools=turn_tools or None,
                 tool_choice="none" if turn_idx == max_tool_turns - 1 else None,
-                model="deepseek-flash",
             ):
-                if self._cancel_requested:
+                if _is_cancelled():
                     break
 
                 ev_type = ev.get("type")
@@ -1408,10 +1559,12 @@ class KurekEngine:
                     messages.append(asst_msg)
 
                     last_tool_output = ""
-                    prefetched = self._run_parallel_round(tool_calls, remote=remote)
+                    prefetched = self._run_parallel_round(
+                        tool_calls, remote=remote, cancel_event=cancel_event
+                    )
                     for i, tc in enumerate(tool_calls):
                         # A call of a parallel round has already run: record it even after a cancel.
-                        if self._cancel_requested and i not in prefetched:
+                        if _is_cancelled() and i not in prefetched:
                             break
                         fn = tc.get("function", {})
                         fn_name = fn.get("name", "")
@@ -1457,7 +1610,21 @@ class KurekEngine:
                                 flushed = True
                             try:
                                 arg_summary = ", ".join(f"{k}='{v}'" for k, v in list(fn_args.items())[:2]) if isinstance(fn_args, dict) else ""
-                                callback({"type": "tool", "name": fn_name, "description": f"⚙️ {fn_name}({_redacted(arg_summary, 200)})", "result": _redacted(tool_result, 100)})
+                                safe_args = (
+                                    {
+                                        k: _redacted(v, 200) if isinstance(v, str) else v
+                                        for k, v in fn_args.items()
+                                    }
+                                    if isinstance(fn_args, dict)
+                                    else {}
+                                )
+                                callback({
+                                    "type": "tool",
+                                    "name": fn_name,
+                                    "arguments": safe_args,
+                                    "description": f"⚙️ {fn_name}({_redacted(arg_summary, 200)})",
+                                    "result": _redacted(tool_result, 100),
+                                })
                             except Exception:
                                 pass
 
@@ -1479,7 +1646,7 @@ class KurekEngine:
                     # The model copied the cancelled-turn marker: drop the marker, keep the rest of the answer.
                     raw_sentence = raw_sentence.replace(CANCELLED_REPLY, "").strip()
                     clean_sentence = self.sanitize_text_for_speech(raw_sentence)
-                    if clean_sentence and not self._cancel_requested:
+                    if clean_sentence and not _is_cancelled():
                         self._observe_claims(raw_sentence, outcomes)
                         self._queue_sentence(
                             raw_sentence, clean_sentence, sentence_count,
@@ -1500,7 +1667,7 @@ class KurekEngine:
             else:
                 break
 
-        if self._cancel_requested:
+        if _is_cancelled():
             self._end_cancelled_turn(user_prompt, tools_run, callback)
             return reply_text
 
@@ -1513,7 +1680,7 @@ class KurekEngine:
                 for o in outcomes
             )
             reply_text = f"Tools this turn: {ran}. Then I couldn't reach {brain_name()}, so I could not finish."
-            if not self._cancel_requested:
+            if not _is_cancelled():
                 self._queue_sentence(
                     reply_text, self.sanitize_text_for_speech(reply_text), sentence_count,
                     mute_speaker=mute_speaker, callback=callback, stream_audio=stream_audio,
@@ -1534,7 +1701,7 @@ class KurekEngine:
                     callback({"type": "done", "reply": failure_msg})
                 except Exception:
                     pass
-            if not self._cancel_requested and not mute_speaker:
+            if not _is_cancelled() and not mute_speaker:
                 self.set_state(KurekState.SPEAKING)
                 try:
                     self.tts.speak(failure_msg)
@@ -1542,7 +1709,7 @@ class KurekEngine:
                     print(f"[Kurek] TTS error: {e}")
             return
 
-        if not reply_text and sentence_count == 0 and last_tool_output:
+        if not reply_text and sentence_count == 0 and last_tool_output and not _is_cancelled():
             print("[Kurek Summary Round] tools ran but nothing was said; asking the model once more", flush=True)
             # DeepSeek ran tools but did not emit spoken response tokens. Ask it to say what was done or found.
             try:
@@ -1551,13 +1718,15 @@ class KurekEngine:
                     "role": "user",
                     "content": "In spoken sentences, tell me what was done or found.",
                 })
-                for ev in stream_deepseek_sentences(
-                    messages=summary_msgs, tools=self.openai_tools or None, tool_choice="none", model="deepseek-flash"
+                for ev in _stream_chunks(
+                    messages=summary_msgs, tools=self.openai_tools or None, tool_choice="none"
                 ):
+                    if _is_cancelled():
+                        break
                     if ev.get("type") == "sentence":
                         raw_sentence = ev.get("sentence", "")
                         clean_sentence = self.sanitize_text_for_speech(raw_sentence)
-                        if clean_sentence and not self._cancel_requested:
+                        if clean_sentence and not _is_cancelled():
                             self._observe_claims(raw_sentence, outcomes)
                             self._queue_sentence(
                                 raw_sentence, clean_sentence, sentence_count,
@@ -1595,7 +1764,7 @@ class KurekEngine:
         reply_text = _strip_markup(reply_text)
         continuations = 0
         while (final_truncated and reply_text and not reply_is_tool_output
-               and continuations < MAX_CONTINUATIONS and not self._cancel_requested):
+               and continuations < MAX_CONTINUATIONS and not _is_cancelled()):
             continuations += 1
             print(f"[Kurek Continue] answer ended early ({final_truncated}); asking for the rest ({continuations}/{MAX_CONTINUATIONS})", flush=True)
             more_msgs = list(messages) + [
@@ -1607,13 +1776,15 @@ class KurekEngine:
             more = ""
             stop = False
             try:
-                for ev in stream_deepseek_sentences(
-                    messages=more_msgs, tools=self.openai_tools or None, tool_choice="none", model="deepseek-flash"
+                for ev in _stream_chunks(
+                    messages=more_msgs, tools=self.openai_tools or None, tool_choice="none"
                 ):
+                    if _is_cancelled():
+                        break
                     if ev.get("type") == "sentence":
                         raw_sentence = ev.get("sentence", "")
                         clean_sentence = self.sanitize_text_for_speech(raw_sentence)
-                        if clean_sentence and not self._cancel_requested:
+                        if clean_sentence and not _is_cancelled():
                             self._observe_claims(raw_sentence, outcomes)
                             self._queue_sentence(
                                 raw_sentence, clean_sentence, sentence_count,
@@ -1655,7 +1826,7 @@ class KurekEngine:
 
         print(f"[Kurek Reply] 💬 \"{reply_text}\"", flush=True)
 
-        if self._cancel_requested:
+        if _is_cancelled():
             self._end_cancelled_turn(user_prompt, tools_run, callback)
             return reply_text
 
@@ -1672,7 +1843,7 @@ class KurekEngine:
         threading.Thread(target=self._consolidate_with_jev, args=(user_prompt,), daemon=True).start()
 
         # Fallback speak if sentences were not streamed directly
-        if sentence_count == 0 and not self._cancel_requested and not mute_speaker:
+        if sentence_count == 0 and not _is_cancelled() and not mute_speaker:
             clean_speech = self.sanitize_text_for_speech(reply_text)
             if not clean_speech:
                 clean_speech = "All set."
@@ -1682,7 +1853,7 @@ class KurekEngine:
             except Exception as e:
                 print(f"[Kurek] TTS error: {e}")
 
-        if cut_notice and sentence_count > 0 and not self._cancel_requested:
+        if cut_notice and sentence_count > 0 and not _is_cancelled():
             self._queue_sentence(cut_notice, cut_notice, sentence_count, mute_speaker=mute_speaker,
                                  callback=callback, stream_audio=stream_audio)
             sentence_count += 1
@@ -1692,7 +1863,7 @@ class KurekEngine:
                 # Every queued sentence's audio reaches the phone before "done": wait while sentences are
                 # still being synthesized and sent; a cancel or TTS_STALL_S without progress ends the wait.
                 if not self._wait_speech(lambda: not self.tts.wait_stream(timeout=0.05),
-                                         lambda: self._cancel_requested) and not self._cancel_requested:
+                                         _is_cancelled) and not _is_cancelled():
                     print(f"[Kurek Remote] Phone audio made no progress for {TTS_STALL_S:g} s; sending done without the rest.", flush=True)
             try:
                 done_payload = {"type": "done", "reply": reply_text}
@@ -1748,15 +1919,14 @@ class KurekEngine:
             except Exception as e:
                 print(f"[Kurek Remote] SSE callback error: {e}", flush=True)
 
+        if callback:
+            _send({"type": "sentence", "sentence": raw_sentence})
+
         on_audio = None
         if callback and stream_audio:
             def on_audio(audio: bytes | None) -> None:
-                payload = {"type": "sentence", "sentence": raw_sentence}
                 if audio:
-                    payload["audio"] = base64.b64encode(audio).decode("utf-8")
-                _send(payload)
-        elif callback:
-            _send({"type": "sentence", "sentence": raw_sentence})
+                    _send({"type": "audio", "audio": base64.b64encode(audio).decode("utf-8")})
 
         if not mute_speaker or on_audio is not None:
             self.tts.enqueue(clean_sentence, play_local=not mute_speaker, on_audio=on_audio)
@@ -2411,7 +2581,13 @@ def _start_http_server(host: str, port: int) -> ThreadingHTTPServer:
     return server
 
 
-def _tailscale_rebind_loop(port: int, bound_hosts: set[str], stop_event: threading.Event) -> None:
+def _tailscale_rebind_loop(
+    port: int,
+    bound_hosts: set[str],
+    stop_event: threading.Event,
+    *,
+    live_manager: LiveVoiceManager | None = None,
+) -> None:
     """Retry Tailscale bind until an IPv4 appears; never crash the daemon."""
     while not stop_event.wait(5.0):
         try:
@@ -2433,6 +2609,16 @@ def _tailscale_rebind_loop(port: int, bound_hosts: set[str], stop_event: threadi
                     f"[Kurek Server] Could not bind Tailscale address {ts_ip}:{port}: {exc}",
                     flush=True,
                 )
+                continue
+            if live_manager is not None:
+                try:
+                    live_manager.bind_host(ts_ip)
+                except OSError as exc:
+                    print(
+                        f"[Kurek LiveVoice] Could not bind Tailscale address "
+                        f"{ts_ip}:{live_manager.port}: {exc}",
+                        flush=True,
+                    )
 
 
 def run_server(engine: KurekEngine, port: int = 8790):
@@ -2477,11 +2663,25 @@ def run_server(engine: KurekEngine, port: int = 8790):
         bound.add("127.0.0.1")
         print(f"[Kurek Server] 🚀 Listening at http://127.0.0.1:{port}", flush=True)
 
+    live_manager: LiveVoiceManager | None = None
+    if live_voice_enabled():
+        live_port = resolve_live_port(http_port=port)
+        live_manager = LiveVoiceManager(engine, port=live_port)
+        for host in list(bound):
+            try:
+                live_manager.bind_host(host)
+            except OSError as exc:
+                print(
+                    f"[Kurek LiveVoice] Failed to bind ws://{host}:{live_port}/live: {exc}",
+                    flush=True,
+                )
+
     stop_event = threading.Event()
     if watch_tailscale:
         threading.Thread(
             target=_tailscale_rebind_loop,
             args=(port, bound, stop_event),
+            kwargs={"live_manager": live_manager},
             name="kurek-tailscale-rebind",
             daemon=True,
         ).start()
@@ -2490,6 +2690,8 @@ def run_server(engine: KurekEngine, port: int = 8790):
         primary.serve_forever()
     finally:
         stop_event.set()
+        if live_manager is not None:
+            live_manager.shutdown()
 
 
 if __name__ == "__main__":

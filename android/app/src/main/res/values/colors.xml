@@ -1,18 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Light palette, see android/DESIGN.md. Every text/background pair below reaches 4.5:1. -->
+<!-- Nodaysidle Miasma dark palette (Material 3 tonal surface system), see android/DESIGN.md. -->
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <color name="background">#F6F5F1</color>
-    <color name="surface">#FFFFFF</color>
-    <color name="surface_low">#EEEDE8</color>
-    <color name="outline">#DAD7CF</color>
-    <color name="text">#1B1C1A</color>
-    <color name="text_muted">#5D605A</color>
-    <color name="accent">#2E6B3A</color>
-    <color name="accent_container">#DDEBDD</color>
-    <color name="on_accent">#FFFFFF</color>
-    <color name="warn">#8A5A00</color>
-    <color name="warn_container" tools:ignore="UnusedResources">#F6E7C6</color>
-    <color name="error">#B3261E</color>
-    <color name="error_container">#F9DEDC</color>
-    <color name="offline">#8B8E88</color>
+    <!-- Material 3 Tonal Surfaces (sage-tinted dark, never pure #000000) -->
+    <color name="surface">#111411</color>
+    <color name="surface_container_lowest">#0C0F0C</color>
+    <color name="surface_container_low">#181C18</color>
+    <color name="surface_container">#1D221D</color>
+    <color name="surface_container_high">#252B25</color>
+    <color name="surface_container_highest">#2F362F</color>
+
+    <!-- Borders & Dividers -->
+    <color name="outline">#424B42</color>
+    <color name="outline_variant">#2E352E</color>
+
+    <!-- Content -->
+    <color name="on_surface">#E3E7E1</color>
+    <color name="on_surface_variant">#A7B0A5</color>
+
+    <!-- Primary (desaturated M3 dark sage green) -->
+    <color name="primary">#88D096</color>
+    <color name="on_primary">#0B3516</color>
+    <color name="primary_container">#1F4E29</color>
+    <color name="on_primary_container">#C9F0CE</color>
+
+    <!-- Semantic states -->
+    <color name="warn">#E6B86A</color>
+    <color name="warn_container">#3B2D12</color>
+    <color name="error">#F2B8B5</color>
+    <color name="on_error">#601410</color>
+    <color name="error_container">#601410</color>
+    <color name="on_error_container">#F9DEDC</color>
+    <color name="offline">#889087</color>
+
+    <!-- Interactive state overlays -->
+    <color name="ripple_dark">#26E3E7E1</color>
+    <color name="ripple_on_primary">#2E0B3516</color>
+    <color name="ripple_error">#33F9DEDC</color>
+
+    <!-- Compatibility aliases (also referenced by LiveCallService notification tint) -->
+    <color name="background" tools:ignore="UnusedResources">@color/surface</color>
+    <color name="surface_low" tools:ignore="UnusedResources">@color/surface_container_low</color>
+    <color name="text" tools:ignore="UnusedResources">@color/on_surface</color>
+    <color name="text_muted" tools:ignore="UnusedResources">@color/on_surface_variant</color>
+    <color name="accent" tools:ignore="UnusedResources">@color/primary</color>
+    <color name="on_accent" tools:ignore="UnusedResources">@color/on_primary</color>
+    <color name="accent_container" tools:ignore="UnusedResources">@color/primary_container</color>
 </resources>

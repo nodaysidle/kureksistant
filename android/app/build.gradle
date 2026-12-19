@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace 'com.nodaysidle.kurek'
-    compileSdk 34
+    compileSdk 35
 
     signingConfigs {
         debug {
@@ -18,9 +18,9 @@ android {
     defaultConfig {
         applicationId "com.nodaysidle.kurek"
         minSdk 26
-        targetSdk 34
-        versionCode 6
-        versionName "0.2.6"
+        targetSdk 35
+        versionCode 8
+        versionName "0.3.1"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         signingConfig signingConfigs.debug
@@ -31,7 +31,9 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            signingConfig signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -46,6 +48,5 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.2.0'
-    implementation 'androidx.cardview:cardview:1.0.0'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 }

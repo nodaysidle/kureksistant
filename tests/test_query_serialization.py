@@ -236,7 +236,7 @@ def test_muted_query_runs_concurrently_during_local_tts_drain(engine, monkeypatc
     )
 
     assert remote_reply == "Remote reply."
-    assert [e["type"] for e in events] == ["sentence", "done"]
+    assert [e["type"] for e in events] == ["sentence", "audio", "done"]
     assert tts.stop_calls == 0
     assert tts.begin_calls == 1
     assert tts.is_playing is True

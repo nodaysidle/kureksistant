@@ -2,17 +2,29 @@ package com.nodaysidle.kurek;
 
 import android.os.Handler;
 import android.os.Looper;
-import org.json.JSONArray;
-import org.json.JSONObject;
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
+import android.util.Base64;
 
+import androidx.annotation.NonNull;
+
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.concurrent.atomic.AtomicReference;
+
+import okhttp3.Call;
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.BufferedSource;
+
+/**
+ * HTTP/SSE client for the Kurek daemon backed by shared KurekHttp OkHttpClient instances.
+ */
 public class KurekClient {
+    private static final MediaType JSON_MEDIA_TYPE = MediaType.get("application/json; charset=utf-8");
+
     public interface Callback {
         void onToolCalled(String toolDescription);
         void onSentence(String sentence);
@@ -27,35 +39,57 @@ public class KurekClient {
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicReference<Call> activePromptCall = new AtomicReference<>();
+
+    public void cancelActivePrompt() {
+        Call call = activePromptCall.getAndSet(null);
+        if (call != null) {
+            call.cancel();
+        }
+    }
 
     public void checkStatus(String host, int port, String token, StatusCallback cb) {
-        new Thread(() -> {
-            try {
-                URL url = new URL("http://" + host + ":" + port + "/status");
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(2500);
-                conn.setReadTimeout(2500);
-                conn.setRequestMethod("GET");
-                // Send Bearer on /status for future tightening (server still allows unauthenticated remote GET /status).
-                if (token != null && !token.trim().isEmpty()) {
-                    conn.setRequestProperty("Authorization", "Bearer " + token.trim());
-                }
-                if (conn.getResponseCode() == 200) {
-                    BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) sb.append(line);
-                    reader.close();
-                    JSONObject json = new JSONObject(sb.toString());
-                    String state = json.optString("state", "ONLINE");
-                    mainHandler.post(() -> cb.onStatus(state));
-                } else {
-                    mainHandler.post(cb::onError);
-                }
-            } catch (Exception e) {
+        if (host == null || host.trim().isEmpty()) {
+            mainHandler.post(cb::onError);
+            return;
+        }
+        Request request;
+        try {
+            Request.Builder rb = new Request.Builder()
+                    .url("http://" + host.trim() + ":" + port + "/status")
+                    .get();
+            if (token != null && !token.trim().isEmpty()) {
+                rb.header("Authorization", "Bearer " + token.trim());
+            }
+            request = rb.build();
+        } catch (IllegalArgumentException e) {
+            mainHandler.post(cb::onError);
+            return;
+        }
+
+        KurekHttp.statusClient().newCall(request).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(@NonNull Call call, @NonNull IOException e) {
                 mainHandler.post(cb::onError);
             }
-        }).start();
+
+            @Override
+            public void onResponse(@NonNull Call call, @NonNull Response response) {
+                try (Response res = response) {
+                    ResponseBody body = res.body();
+                    if (!res.isSuccessful() || body == null) {
+                        mainHandler.post(cb::onError);
+                        return;
+                    }
+                    String text = body.string();
+                    JSONObject json = new JSONObject(text);
+                    String state = json.optString("state", "ONLINE");
+                    mainHandler.post(() -> cb.onStatus(state));
+                } catch (Exception e) {
+                    mainHandler.post(cb::onError);
+                }
+            }
+        });
     }
 
     public void sendPrompt(String host, int port, String token, String prompt, Callback cb) {
@@ -63,97 +97,150 @@ public class KurekClient {
     }
 
     public void sendPrompt(String host, int port, String token, String prompt, boolean streamAudio, Callback cb) {
-        new Thread(() -> {
-            HttpURLConnection conn = null;
-            boolean finished = false; // a done or error callback was already posted; never post a second one
-            try {
-                URL url = new URL("http://" + host + ":" + port + "/remote/prompt");
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(6000);
-                conn.setReadTimeout(90000); // Allow time for multi-tool execution & LLM reasoning
-                conn.setRequestProperty("Content-Type", "application/json");
-                if (token != null && !token.trim().isEmpty()) {
-                    conn.setRequestProperty("Authorization", "Bearer " + token.trim());
-                }
-                conn.setDoOutput(true);
+        if (host == null || host.trim().isEmpty()) {
+            mainHandler.post(() -> cb.onError("Server host is not configured."));
+            return;
+        }
+        Request request;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("prompt", prompt);
+            payload.put("remote", true);
+            payload.put("stream_audio", streamAudio);
 
-                JSONObject payload = new JSONObject();
-                payload.put("prompt", prompt);
-                payload.put("remote", true);
-                payload.put("stream_audio", streamAudio);
+            Request.Builder rb = new Request.Builder()
+                    .url("http://" + host.trim() + ":" + port + "/remote/prompt")
+                    .header("Accept", "text/event-stream")
+                    .post(RequestBody.create(payload.toString(), JSON_MEDIA_TYPE));
+            if (token != null && !token.trim().isEmpty()) {
+                rb.header("Authorization", "Bearer " + token.trim());
+            }
+            request = rb.build();
+        } catch (Exception e) {
+            mainHandler.post(() -> cb.onError("Invalid request: " + e.getMessage()));
+            return;
+        }
 
-                OutputStream os = conn.getOutputStream();
-                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-                os.flush();
-                os.close();
+        Call call = KurekHttp.sseClient().newCall(request);
+        Call prev = activePromptCall.getAndSet(call);
+        if (prev != null) {
+            prev.cancel();
+        }
 
-                int code = conn.getResponseCode();
-                if (code != 200) {
-                    InputStream errStream = conn.getErrorStream();
-                    String err = "HTTP " + code;
-                    if (errStream != null) {
-                        BufferedReader r = new BufferedReader(new InputStreamReader(errStream));
-                        err = r.readLine();
-                        r.close();
-                    }
-                    final String finalErr = err;
-                    mainHandler.post(() -> cb.onError("Server error: " + finalErr));
+        call.enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(@NonNull Call c, @NonNull IOException e) {
+                activePromptCall.compareAndSet(c, null);
+                if (c.isCanceled()) {
                     return;
                 }
+                mainHandler.post(() -> cb.onError("Connection failed: " + e.getMessage()));
+            }
 
-                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    line = line.trim();
-                    if (line.isEmpty() || !line.startsWith("data:")) continue;
-                    String jsonStr = line.substring(5).trim();
-                    if (jsonStr.isEmpty()) continue;
+            @Override
+            public void onResponse(@NonNull Call c, @NonNull Response response) {
+                boolean finished = false;
+                try (Response res = response) {
+                    ResponseBody body = res.body();
+                    if (!res.isSuccessful()) {
+                        String err = "HTTP " + res.code();
+                        if (body != null) {
+                            String raw = body.string();
+                            if (!raw.isEmpty()) {
+                                int nl = raw.indexOf('\n');
+                                err = (nl >= 0 ? raw.substring(0, nl) : raw).trim();
+                            }
+                        }
+                        if (!c.isCanceled()) {
+                            final String finalErr = err;
+                            finished = true;
+                            mainHandler.post(() -> cb.onError("Server error: " + finalErr));
+                        }
+                        return;
+                    }
+                    if (body == null) {
+                        if (!c.isCanceled()) {
+                            finished = true;
+                            mainHandler.post(() -> cb.onError("Empty response from server."));
+                        }
+                        return;
+                    }
 
-                    JSONObject event = new JSONObject(jsonStr);
-                    String type = event.optString("type");
+                    BufferedSource source = body.source();
+                    String line;
+                    while (!c.isCanceled() && (line = source.readUtf8Line()) != null) {
+                        line = line.trim();
+                        if (line.isEmpty() || !line.startsWith("data:")) {
+                            continue;
+                        }
+                        String jsonStr = line.substring(5).trim();
+                        if (jsonStr.isEmpty()) {
+                            continue;
+                        }
 
-                    if (event.has("audio")) {
-                        String audioB64 = event.optString("audio");
-                        if (!audioB64.isEmpty()) {
-                            try {
-                                byte[] audioBytes = android.util.Base64.decode(audioB64, android.util.Base64.DEFAULT);
-                                mainHandler.post(() -> cb.onAudio(audioBytes));
-                            } catch (Exception ignored) {}
+                        JSONObject event;
+                        try {
+                            event = new JSONObject(jsonStr);
+                        } catch (Exception ignored) {
+                            continue;
+                        }
+                        String type = event.optString("type");
+
+                        if ("audio".equals(type) || event.has("audio")) {
+                            String audioB64 = event.optString("audio", "");
+                            if (!audioB64.isEmpty()) {
+                                try {
+                                    byte[] audioBytes = Base64.decode(audioB64, Base64.DEFAULT);
+                                    if (audioBytes.length > 0 && !c.isCanceled()) {
+                                        mainHandler.post(() -> cb.onAudio(audioBytes));
+                                    }
+                                } catch (Exception ignored) {
+                                }
+                            }
+                            if ("audio".equals(type)) {
+                                continue;
+                            }
+                        }
+
+                        if ("tool".equals(type)) {
+                            String desc = event.optString("description", "executing action");
+                            if (!c.isCanceled()) {
+                                mainHandler.post(() -> cb.onToolCalled(desc));
+                            }
+                        } else if ("sentence".equals(type)) {
+                            String sentence = event.optString("sentence", "");
+                            if (!c.isCanceled()) {
+                                mainHandler.post(() -> cb.onSentence(sentence));
+                            }
+                        } else if ("done".equals(type)) {
+                            String fullReply = event.optString("reply", "");
+                            finished = true;
+                            if (!c.isCanceled()) {
+                                mainHandler.post(() -> cb.onDone(fullReply));
+                            }
+                            break;
+                        } else if ("error".equals(type)) {
+                            String error = event.optString("error", "Unknown error");
+                            finished = true;
+                            if (!c.isCanceled()) {
+                                mainHandler.post(() -> cb.onError(error));
+                            }
+                            break;
                         }
                     }
 
-                    if ("tool".equals(type)) {
-                        String desc = event.optString("description", "executing action");
-                        mainHandler.post(() -> cb.onToolCalled(desc));
-                    } else if ("sentence".equals(type)) {
-                        String sentence = event.optString("sentence", "");
-                        mainHandler.post(() -> cb.onSentence(sentence));
-                    } else if ("done".equals(type)) {
-                        String fullReply = event.optString("reply", "");
+                    if (!finished && !c.isCanceled()) {
                         finished = true;
-                        mainHandler.post(() -> cb.onDone(fullReply));
-                        break;
-                    } else if ("error".equals(type)) {
-                        String error = event.optString("error", "Unknown error");
-                        finished = true;
-                        mainHandler.post(() -> cb.onError(error));
-                        break;
+                        mainHandler.post(() -> cb.onError("Connection closed before the reply finished."));
                     }
+                } catch (Exception e) {
+                    if (!finished && !c.isCanceled()) {
+                        mainHandler.post(() -> cb.onError("Connection failed: " + e.getMessage()));
+                    }
+                } finally {
+                    activePromptCall.compareAndSet(c, null);
                 }
-                reader.close();
-                if (!finished) {
-                    // The server closed the stream without a done or error event.
-                    finished = true;
-                    mainHandler.post(() -> cb.onError("Connection closed before the reply finished."));
-                }
-            } catch (Exception e) {
-                if (!finished) {
-                    mainHandler.post(() -> cb.onError("Connection failed: " + e.getMessage()));
-                }
-            } finally {
-                if (conn != null) conn.disconnect();
             }
-        }).start();
+        });
     }
 }
