@@ -41,12 +41,31 @@ def _check_single_repo(repo_path: Path) -> dict | None:
     return {
         "name": repo_path.name,
         "branch": headers.get("branch.head", "unknown"),
+        "head": headers.get("branch.oid"),
         "modified": sum(line.startswith(("1 ", "2 ", "u ")) for line in lines),
         "untracked": sum(line.startswith("? ") for line in lines),
         "ahead": int(counts[1]) if counts else None,
         "behind": int(counts[2]) if counts else None,
         "stashes": int(headers.get("stash", "0")),
     }
+
+
+def recent_commit(repo: Path, head: str | None):
+    """Read the specific commit observed by status, even if HEAD moves during the query."""
+    if not head or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", head):
+        return None
+    from actions.run import _redact_secrets
+    try:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", "--no-replace-objects", "-C", str(repo), "log",
+             "-1", "--no-show-signature", "--format=%cI%x00%s", head, "--"],
+            env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0"),
+            capture_output=True, timeout=2, check=True, text=True, errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    timestamp, _, subject = result.stdout.strip().partition("\0")
+    return {"at": timestamp, "subject": _redact_secrets(subject[:512])[:180]}
 
 
 def scan():

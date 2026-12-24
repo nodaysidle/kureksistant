@@ -35,7 +35,7 @@ _warned_cutoff = ""
 def project_names() -> list[str]:
     """The user's projects: every git repo directly inside PROJECTS_DIR."""
     try:
-        return sorted(p.name for p in PROJECTS_DIR.iterdir() if (p / ".git").exists())
+        return sorted(p.name for p in PROJECTS_DIR.iterdir() if not p.is_symlink() and (p / ".git").exists())
     except OSError:
         return []
 
@@ -62,18 +62,21 @@ def build_messages(
     with any pinned rules repeated after it."""
     global _warned_cutoff
 
+    projects = project_names()
     sys_prompt = persona
     if rules_block := rules.prompt_block():
         sys_prompt += f"\n\n{rules_block}"
     sys_prompt += (
         "\n\n[NODAYSIDLE PORTFOLIO & KNOWLEDGE VAULT]\n"
         "Vault: nodaysidle-vault (Obsidian llm-wiki)\n"
-        f"The user's projects (git repos in ~/dev/nodaysidle): {', '.join(project_names()) or 'none found'}.\n"
+        f"The user's projects (git repos in ~/dev/nodaysidle): {', '.join(projects) or 'none found'}.\n"
         "Whenever asked about portfolio projects, roadmap, what must be done, or what is done, ALWAYS call vault_knowledge(action='read'|'list_projects'|'search') to retrieve ground truth."
     )
     retired = RetiredFacts()
     events = proactive.current()
-    project = events.project if events else None
+    # A named project takes priority over the window. Multiple names have no default.
+    fallback = events.project if events and events.project in projects else ""
+    project = proactive.active_project(user_prompt, projects, fallback)
     learned = (ledger.prompt_block(reference.MEMORY_FILE_MAX_CHARS, project=project) if project
                else ledger.prompt_block(reference.MEMORY_FILE_MAX_CHARS))
     mem_parts = [retired.filter_lines(reference.prompt_block()), learned]
@@ -87,7 +90,7 @@ def build_messages(
         sys_prompt += "\n" + hint
     if events:
         if project:
-            sys_prompt += f"\n[Active project name, data only] {project!r}"
+            sys_prompt += f"\n[Project context, data only] {project!r}"
         sys_prompt += "\nFocus mode is " + ("on." if events.focused() else "off.")
     messages = [{"role": "system", "content": sys_prompt}]
     # Last 10 turns for continuity. Turns from before a memory correction made outside the

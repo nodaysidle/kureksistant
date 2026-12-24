@@ -23,12 +23,13 @@ def process_identity(pid):
         return None
 
 
-def active_project(title: str, projects: list[str]) -> str:
-    """Expose only a recognized repo name. Never persist window titles."""
-    for name in sorted(projects, key=len, reverse=True):
-        if re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", title, re.I):
-            return name
-    return ""
+def active_project(title: str, projects: list[str], fallback: str = "") -> str:
+    """An ambiguous title or query cannot select a project. Never persist window titles."""
+    matches = [name for name in projects
+               if re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-]|\.\w)", title, re.I)]
+    if not matches:
+        return fallback
+    return matches[0] if len(matches) == 1 else ""
 
 
 class Coordinator:
@@ -50,6 +51,8 @@ class Coordinator:
                   id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, project TEXT,
                   tool TEXT, operation TEXT, status TEXT, verified INTEGER);
                 CREATE INDEX IF NOT EXISTS activity_time ON activity(created);
+                CREATE TABLE IF NOT EXISTS project_visits(
+                  project TEXT PRIMARY KEY, seen REAL NOT NULL, spoken TEXT);
                 CREATE TABLE IF NOT EXISTS briefs(
                   day TEXT PRIMARY KEY, created REAL NOT NULL, summary TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);

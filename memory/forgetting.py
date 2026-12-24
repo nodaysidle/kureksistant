@@ -16,7 +16,7 @@ class RetiredFacts:
             key = _normal((row["key"] or "").split("/")[-1])
             text = re.sub(r"^\[[^\]]+\] ", "", row["text"])
             value = text.partition(":")[2] if key and _normal(text.partition(":")[0]) == key else text
-            for raw in (value, row["heard"] or ""):
+            for raw in (value, row["heard"] or "", row["reason"] or ""):
                 phrase = _normal(raw)
                 if not phrase:
                     continue

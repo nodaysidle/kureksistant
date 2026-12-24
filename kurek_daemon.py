@@ -1335,7 +1335,14 @@ class KurekEngine:
 
     def _run_tool(self, fn_name: str, fn_args: dict, *, remote: bool = False) -> str:
         """Dispatch a tool call; block exec/shell tools for remote clients by default."""
-        if remote and not policy.remote_permitted(fn_name, str(fn_args.get("action", ""))):
+        action = str(fn_args.get("action", "remember" if fn_name == "manage_memory" else ""))
+        if remote and fn_name == "manage_memory" and fn_args.get("view") == "project" and (
+            not policy.remote_permitted("workstation_radar", "all")
+            or not policy.remote_permitted("commitments", "list")
+            or not policy.remote_permitted("commitments", "journal")
+        ):
+            return "Project snapshot disabled for remote prompts by policy."
+        if remote and not policy.remote_permitted(fn_name, action):
             return f"Tool '{fn_name}' is disabled for remote prompts by policy."
         if (
             remote
@@ -2718,6 +2725,10 @@ def run_server(engine: KurekEngine, port: int = 8790):
     if os.getenv("KUREK_NIGHTLY_BRIEF") == "1" and proactive.current() is not None:
         from core import nightly
         nightly.start(proactive.current(), engine, live_manager, stop_event)
+    if os.getenv("KUREK_PROJECT_RETURNS") == "1" and proactive.current() is not None:
+        from core import project_return
+        project_return.start(proactive.current(), engine, live_manager, stop_event)
+        print("[Kurek Projects] Return reminders enabled.", flush=True)
     if watch_tailscale:
         threading.Thread(
             target=_tailscale_rebind_loop,

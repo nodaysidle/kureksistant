@@ -376,7 +376,7 @@
   "type": "function",
   "function": {
    "name": "manage_memory",
-   "description": "Store, recall or forget persistent facts, personal identity, user preferences, projects, relationships, or notes. Use action='remember' to save something about the user. Use action='recall' to search learned memory, reference facts, Hermes memories and the daily logs of past conversations (each past-conversation hit carries its date). Use action='forget' with the #id of a learned memory to withdraw it, keeping the reason. Pass replaces=<#id> to correct an earlier learned memory.",
+   "description": "Store, recall or forget persistent facts, personal identity, user preferences, projects, relationships, or notes. Remember only on explicit request. For project decisions and next steps use remember with project, category and a stable key. Wait for human confirmation. For where we left off use recall with view=project. For what changed or why use recall with view=timeline. Historical values are not current. Use action='recall' to search learned memory, reference facts, Hermes memories and the daily logs of past conversations (each past-conversation hit carries its date). Use action='forget' with the #id of a learned memory to withdraw it, keeping the reason. Pass replaces=<#id> to correct an earlier learned memory.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -393,6 +393,35 @@
       "type": "string",
       "description": "Optional exact repository name for project-specific knowledge only."
      },
+     "view": {
+      "type": "string",
+      "enum": [
+       "project",
+       "timeline"
+      ],
+      "description": "Project snapshot with current facts, local Git and reminders, or revision history. Specify project when known. Omit query for all topics."
+     },
+     "since": {
+      "type": "string",
+      "description": "Inclusive local YYYY-MM-DD for project records."
+     },
+     "until": {
+      "type": "string",
+      "description": "Inclusive local YYYY-MM-DD for project records."
+     },
+     "reason": {
+      "type": "string",
+      "description": "Owner's rationale. Required for decision. Ask if missing, never invent a reason."
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "open",
+       "paused",
+       "done"
+      ],
+      "description": "For next_step. Reuse its key to change state. Omit value to keep the task."
+     },
      "expires": {
       "type": "string",
       "description": "Only for explicit temporary facts, ISO date and time when the fact stops applying."
@@ -403,14 +432,16 @@
      },
      "category": {
       "type": "string",
-      "description": "Category for remember: 'identity', 'preferences', 'projects', 'relationships', 'wishes', or 'notes'",
+      "description": "Use decision or next_step with an explicit project. Reuse the same topic key for revisions.",
       "enum": [
        "identity",
        "preferences",
        "projects",
        "relationships",
        "wishes",
-       "notes"
+       "notes",
+       "decision",
+       "next_step"
       ]
      },
      "key": {

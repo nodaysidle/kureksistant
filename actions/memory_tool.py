@@ -4,7 +4,9 @@ Allows storing, recalling and forgetting long-term user facts, preferences, iden
 Recall searches learned memory, reference facts, Hermes memories (see HERMES_* in .env)
 and the daily logs of past conversations. Hermes files are read only, never written here.
 """
+import json
 import re
+import sqlite3
 from datetime import datetime
 
 from memory import ledger, recall_index, reference
@@ -68,9 +70,99 @@ def _forget(params: dict) -> str:
     return ToolResult(f"Forgot memory #{target}.", "ok", memory_id=target)
 
 
+def _remember_project(project, params):
+    from actions._project_memory import field
+    from core import confirm
+    from core.tool_result import ToolResult
+
+    topic = field(params, "key", 80)
+    if not topic or "/" in topic:
+        raise ValueError("use a stable topic key without slashes")
+    key = f"{project}/{topic}".casefold()
+    previous = next((r for r in ledger.project_rows(project) if r["key"] == key), None)
+    expected = previous["id"] if previous else None
+    if params.get("replaces") is not None and int(params["replaces"]) != expected:
+        raise ValueError("that id is not the current entry for this project and topic")
+
+    category = field(params, "category", 30).lower()
+    kind = category if category in ("next_step", "decision") else "fact"
+    value = field(params, "value", 400)
+    reason = field(params, "reason", 400)
+    state = field(params, "state", 12).lower()
+    if previous and previous["topic"] and kind != previous["kind"]:
+        raise ValueError(f"keep category {previous['kind']} for this topic")
+    if kind == "next_step":
+        state = state or (previous["state"] if previous else None) or "open"
+        if state not in ("open", "paused", "done"):
+            raise ValueError("use open, paused or done for a next step")
+        if previous and not value:
+            value = previous["value"]
+        if previous and previous["value"] == value and not reason:
+            reason = previous["reason"]
+    elif state:
+        raise ValueError("state applies only to next steps")
+    if not value or (kind == "decision" and not reason):
+        raise ValueError("include the value and, for decisions, the owner's reason")
+    importance = int(params.get("importance", previous["importance"] if previous else 0))
+    if importance not in (0, 1, 2):
+        raise ValueError("invalid importance")
+    expires = previous["expires"] if previous else None
+    if params.get("expires"):
+        expires = datetime.fromisoformat(params["expires"]).timestamp()
+        if expires <= datetime.now().timestamp():
+            raise ValueError("expiry must be in the future")
+    record = ledger.ProjectRecord(topic, value, state, reason, expected)
+    text = f"{topic}: {value}" + (f" [{state}]" if state else "") + (f" (why: {reason})" if reason else "")
+    if (previous and previous["topic"] and previous["text"] == f"[{project}] {text}"
+            and previous["expires"] == expires and previous["importance"] == importance):
+        return ToolResult(f"Already recorded as #{expected}.", "ok", memory_id=expected)
+
+    def save():
+        ident = ledger.append(kind, text, "manage_memory confirmed project", project=project, key=topic,
+                              heard=value, expires=expires, importance=importance, record=record)
+        return ToolResult(f"Saved project memory #{ident}.", "ok", memory_id=ident)
+
+    if confirm.is_pending():
+        return ToolResult("Answer the waiting confirmation before adding another record.", "pending_confirmation")
+    title = f"Replace project memory #{expected}?" if previous else "Save project memory?"
+    details = (f"Previous: {previous['text']}\n" if previous else "") + f"{project} ({kind}): {text}"
+    if expires is not None:
+        details += f" until {datetime.fromtimestamp(expires):%Y-%m-%d %H:%M}"
+    result = confirm.request("project-memory", title, details, save)
+    if result.startswith("[CONFIRMATION_PENDING]"):
+        return ToolResult(f"{result} Explain the proposed change from this data: {json.dumps(details)}",
+                          "pending_confirmation")
+    return ToolResult(result, "failed")
+
+
+def _project_request(params):
+    from actions import _project_memory
+    from core import context, proactive
+    from core.tool_result import ToolResult
+
+    try:
+        project = _project_memory.field(params, "project", 160)
+        if not project and params.get("action") == "recall" and (queue := proactive.current()):
+            project = queue.project
+        if not project or project not in context.project_names() or (context.PROJECTS_DIR / project).is_symlink():
+            raise ValueError("specify an exact project from ~/dev/nodaysidle")
+        if params.get("action", "remember") == "remember":
+            return _remember_project(project, params)
+        return _project_memory.recall(project, params)
+    except (ValueError, TypeError, OverflowError, ledger.LedgerError, OSError, sqlite3.Error) as exc:
+        return ToolResult(f"Project memory unavailable: {exc}.", "failed")
+
+
 def manage_memory(parameters: dict, **kwargs) -> str:
     params = parameters or {}
     action = params.get("action", "remember").lower()
+
+    if action in ("remember", "recall") and (
+        "project" in params or params.get("view") in ("project", "timeline")
+        or str(params.get("category", "")).lower() in ("decision", "next_step")
+        or "state" in params or "reason" in params
+    ):
+        return _project_request({**params, "action": action})
 
     if action == "recall":
         words = _keywords(params.get("query", ""))
@@ -124,11 +216,6 @@ def manage_memory(parameters: dict, **kwargs) -> str:
             kind = inferred_kind
 
     try:
-        project = params.get("project")
-        if project:
-            from core.context import project_names
-            if project not in project_names():
-                raise ledger.LedgerError("unknown project")
         expires = None
         if params.get("expires"):
             expires = datetime.fromisoformat(params["expires"]).timestamp()
@@ -137,7 +224,7 @@ def manage_memory(parameters: dict, **kwargs) -> str:
         memory_id = ledger.append(
             kind, f"{key}: {value}", f"manage_memory call {datetime.now():%Y-%m-%d}",
             key=key, supersedes=_as_int(params.get("replaces")),
-            project=project, expires=expires, importance=int(params.get("importance", 0)),
+            expires=expires, importance=int(params.get("importance", 0)),
         )
     except (ledger.LedgerError, TypeError, ValueError, OverflowError) as e:
         return f"Nothing was saved: {e}."
@@ -195,7 +282,7 @@ def _triage_with_jev(key: str, value: str) -> dict | None:
 
 TOOL = {
     "name": "manage_memory",
-    "description": "Store, recall or forget persistent facts, personal identity, user preferences, projects, relationships, or notes. Use action='remember' to save something about the user. Use action='recall' to search learned memory, reference facts, Hermes memories and the daily logs of past conversations (each past-conversation hit carries its date). Use action='forget' with the #id of a learned memory to withdraw it, keeping the reason. Pass replaces=<#id> to correct an earlier learned memory.",
+    "description": "Store, recall or forget persistent facts, personal identity, user preferences, projects, relationships, or notes. Remember only on explicit request. For project decisions and next steps use remember with project, category and a stable key. Wait for human confirmation. For where we left off use recall with view=project. For what changed or why use recall with view=timeline. Historical values are not current. Use action='recall' to search learned memory, reference facts, Hermes memories and the daily logs of past conversations (each past-conversation hit carries its date). Use action='forget' with the #id of a learned memory to withdraw it, keeping the reason. Pass replaces=<#id> to correct an earlier learned memory.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
@@ -205,12 +292,17 @@ TOOL = {
                 "enum": ["remember", "recall", "forget"]
             },
             "project": {"type": "STRING", "description": "Optional exact repository name for project-specific knowledge only."},
+            "view": {"type": "STRING", "enum": ["project", "timeline"], "description": "Project snapshot with current facts, local Git and reminders, or revision history. Specify project when known. Omit query for all topics."},
+            "since": {"type": "STRING", "description": "Inclusive local YYYY-MM-DD for project records."},
+            "until": {"type": "STRING", "description": "Inclusive local YYYY-MM-DD for project records."},
+            "reason": {"type": "STRING", "description": "Owner's rationale. Required for decision. Ask if missing, never invent a reason."},
+            "state": {"type": "STRING", "enum": ["open", "paused", "done"], "description": "For next_step. Reuse its key to change state. Omit value to keep the task."},
             "expires": {"type": "STRING", "description": "Only for explicit temporary facts, ISO date and time when the fact stops applying."},
             "importance": {"type": "INTEGER", "description": "0 normal, 1 important, 2 explicit lasting constraint."},
             "category": {
                 "type": "STRING",
-                "description": "Category for remember: 'identity', 'preferences', 'projects', 'relationships', 'wishes', or 'notes'",
-                "enum": ["identity", "preferences", "projects", "relationships", "wishes", "notes"]
+                "description": "Use decision or next_step with an explicit project. Reuse the same topic key for revisions.",
+                "enum": ["identity", "preferences", "projects", "relationships", "wishes", "notes", "decision", "next_step"]
             },
             "key": {
                 "type": "STRING",

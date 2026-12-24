@@ -31,6 +31,10 @@ def source_hint(prompt: str) -> str:
     text = prompt.casefold()
     if re.search(r"\b(installed version|version (?:do i have|is installed)|on my (?:computer|machine|workstation))\b", text):
         return "Verify local state with a local inspection tool. A public release alone cannot establish what is installed."
+    if re.search(r"\b(where (?:did we leave|were we)|what (?:did we decide|changed (?:on|in))|why did we (?:choose|pick)|resume (?:work|the project))\b", text):
+        return ("Use manage_memory recall for the named or active project. Use view=project for current state, "
+                "view=timeline for revisions and reasons. Check commitments and vault_knowledge for project status. "
+                "Ask which project if ambiguous. Do not infer completion from tool activity.")
     if re.search(r"\b(what is left|what's unfinished|where did we leave|what are you monitoring|did it finish)\b", text):
         return "Check commitments and recorded outcomes. Verify the current job before claiming success. Use vault_knowledge for project status."
     return ""
@@ -43,7 +47,8 @@ def load_settings():
     import tomllib
     path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kurek/proactive.toml"
     settings = {"enabled": "KUREK_PROACTIVE", "phone_events": "KUREK_PHONE_EVENTS",
-                "semantic": "KUREK_SEMANTIC", "nightly_brief": "KUREK_NIGHTLY_BRIEF"}
+                "semantic": "KUREK_SEMANTIC", "nightly_brief": "KUREK_NIGHTLY_BRIEF",
+                "project_returns": "KUREK_PROJECT_RETURNS"}
     try:
         values = tomllib.loads(path.read_text(encoding="utf-8"))
         if set(values) - settings.keys() - {"remote_deny"}:
@@ -57,7 +62,8 @@ def load_settings():
         return
     except (OSError, ValueError) as exc:
         print(f"[Kurek policy] Cannot load {path}: {exc}. Disabling optional features and remote tools.")
-        os.environ.update(KUREK_PROACTIVE="0", KUREK_NIGHTLY_BRIEF="0", KUREK_SEMANTIC="0", KUREK_PHONE_EVENTS="0", KUREK_REMOTE_DENY="*")
+        os.environ.update(KUREK_PROACTIVE="0", KUREK_NIGHTLY_BRIEF="0", KUREK_PROJECT_RETURNS="0",
+                          KUREK_SEMANTIC="0", KUREK_PHONE_EVENTS="0", KUREK_REMOTE_DENY="*")
         return
     for key, env in settings.items():
         if key in values:

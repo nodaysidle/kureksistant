@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -38,6 +39,12 @@ CREATE TABLE IF NOT EXISTS memory_metadata (
     memory_id INTEGER PRIMARY KEY REFERENCES ledger(id),
     project TEXT, expires REAL, importance INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS project_records (
+    memory_id INTEGER PRIMARY KEY REFERENCES ledger(id),
+    topic TEXT NOT NULL, value TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ledger_replacements ON ledger(supersedes);
+CREATE INDEX IF NOT EXISTS metadata_project ON memory_metadata(project);
 CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger
 BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS ledger_no_delete BEFORE DELETE ON ledger
@@ -80,10 +87,45 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
     return conn
 
 
+@dataclass(frozen=True)
+class ProjectRecord:
+    topic: str
+    value: str
+    state: str
+    reason: str
+    expected_id: int | None
+
+
+def project_rows(project: str, *, history: bool = False, db_path: Path | None = None) -> list[sqlite3.Row]:
+    """Walk backwards from live tips only. Withdrawing or expiring a tip hides its lineage."""
+    with _lock:
+        conn = _connect(db_path)
+        try:
+            return conn.execute("""
+                WITH RECURSIVE versions(id, previous, successor) AS (
+                    SELECT l.id,l.supersedes,NULL FROM memory_metadata m JOIN ledger l ON l.id=m.memory_id
+                    WHERE m.project=:project AND (m.expires IS NULL OR m.expires>:now)
+                    AND NOT EXISTS (SELECT 1 FROM ledger n WHERE n.supersedes=l.id)
+                    UNION ALL
+                    SELECT l.id,l.supersedes,v.id FROM versions v JOIN ledger l ON l.id=v.previous
+                    JOIN memory_metadata m ON m.memory_id=l.id
+                    WHERE :history AND m.project=:project AND (m.expires IS NULL OR m.expires>:now)
+                )
+                SELECT l.*, v.successor, m.expires, m.importance, p.topic,p.value,p.state,p.reason
+                FROM versions v JOIN ledger l ON l.id=v.id
+                JOIN memory_metadata m ON m.memory_id=l.id
+                LEFT JOIN project_records p ON p.memory_id=l.id
+                ORDER BY l.id DESC
+            """, {"project": project, "history": history, "now": datetime.now().timestamp()}).fetchall()
+        finally:
+            conn.close()
+
+
 def append(kind: str, text: str, source: str, *, key: str | None = None,
            heard: str | None = None, supersedes: int | None = None,
            db_path: Path | None = None, project: str | None = None,
-           expires: float | None = None, importance: int = 0) -> int:
+           expires: float | None = None, importance: int = 0,
+           record: ProjectRecord | None = None) -> int:
     """Add a row and return its id.
 
     A row with the same key as an active one supersedes it unless `supersedes` names
@@ -117,9 +159,31 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
                 prev = conn.execute(f"SELECT id FROM ({_ACTIVE}) WHERE key = ? AND kind != 'retract' "
                                     "ORDER BY id DESC", (key,)).fetchone()
                 target = prev["id"] if prev else None
+            # Recheck the version the owner saw under the same lock as the insert.
+            if record is not None:
+                if not project or key != f"{project.casefold()}/{record.topic.casefold()}" or supersedes is not None:
+                    raise LedgerError("invalid project record key")
+                if expires is not None and expires <= datetime.now().timestamp():
+                    raise LedgerError("expiry has passed")
+                if target is not None:
+                    meta = conn.execute("SELECT project,expires FROM memory_metadata WHERE memory_id=?", (target,)).fetchone()
+                    if not meta or meta["project"] != project:
+                        raise LedgerError("project scope mismatch")
+                    if meta["expires"] is not None and meta["expires"] <= datetime.now().timestamp():
+                        target = None
+                if target != record.expected_id:
+                    raise LedgerError("project memory changed, review the current entry first")
+            elif target is not None and conn.execute(
+                "SELECT 1 FROM project_records WHERE memory_id=?", (target,)
+            ).fetchone():
+                raise LedgerError("use the project and topic to update this record")
             # Same text already active (retract rows hold a reason, not a memory: never a match).
             dup = conn.execute(f"SELECT id FROM ({_ACTIVE}) WHERE text = ? AND kind != 'retract'",
                                (text,)).fetchone()
+            if record is not None:
+                # The tool handles idempotency before asking. A newly confirmed
+                # version must own its metadata, even if a flat note has the same text.
+                dup = None
             if dup and target == dup["id"]:
                 meta = conn.execute(
                     "SELECT expires,importance FROM memory_metadata WHERE memory_id=?", (target,)
@@ -150,6 +214,9 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
                 raise RuntimeError("ledger insert returned no row id")
             if project or expires or importance:
                 conn.execute("INSERT INTO memory_metadata VALUES (?,?,?,?)", (rowid, project, expires, importance))
+            if record is not None:
+                conn.execute("INSERT INTO project_records VALUES (?,?,?,?,?)",
+                             (rowid, record.topic, record.value, record.state, record.reason))
             conn.execute("COMMIT")
             return rowid
         except BaseException:
@@ -276,15 +343,23 @@ def retired(db_path: Path | None = None) -> list[sqlite3.Row]:
         conn = _connect(db_path)
         try:
             return conn.execute(
-                f"""SELECT l.key,l.text,l.heard FROM ledger l
-                    JOIN ledger n ON n.supersedes=l.id
-                    WHERE l.kind!='retract' AND l.text NOT IN
-                    (SELECT text FROM ({_ACTIVE}) WHERE kind!='retract')
-                    UNION SELECT l.key,l.text,l.heard FROM ledger l
-                    JOIN memory_metadata m ON l.id=m.memory_id WHERE m.expires<=?
-                    AND NOT EXISTS (SELECT 1 FROM ({_ACTIVE}) a LEFT JOIN memory_metadata x ON a.id=x.memory_id
-                                    WHERE a.text=l.text AND (x.expires IS NULL OR x.expires>?))""",
-                (datetime.now().timestamp(), datetime.now().timestamp())
+                f"""WITH live AS (
+                        SELECT a.text, p.value, p.reason FROM ({_ACTIVE}) a
+                        LEFT JOIN memory_metadata m ON a.id=m.memory_id
+                        LEFT JOIN project_records p ON a.id=p.memory_id
+                        WHERE a.kind!='retract' AND (m.expires IS NULL OR m.expires>:now)
+                    )
+                    SELECT l.key,l.text,
+                        CASE WHEN p.value IS NULL OR NOT EXISTS
+                            (SELECT 1 FROM live WHERE value=p.value) THEN l.heard END AS heard,
+                        CASE WHEN NOT EXISTS (SELECT 1 FROM live WHERE reason=p.reason)
+                             THEN p.reason END AS reason
+                    FROM ledger l LEFT JOIN memory_metadata m ON l.id=m.memory_id
+                    LEFT JOIN project_records p ON p.memory_id=l.id
+                    WHERE l.kind!='retract' AND (m.expires<=:now OR EXISTS
+                        (SELECT 1 FROM ledger n WHERE n.supersedes=l.id))
+                    AND NOT EXISTS (SELECT 1 FROM live WHERE text=l.text)""",
+                {"now": datetime.now().timestamp()}
             ).fetchall()
         finally:
             conn.close()

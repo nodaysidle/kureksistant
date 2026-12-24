@@ -15,6 +15,25 @@ Use the microphone, Super (Cmd) + Shift + K or Kurek Remote. All three send prom
 
 The commitments tool accepts a local ISO time, a known repository name or a PID. A watch can issue a notification only. It cannot run commands. The existing OS reminder tool remains available. The project hint comes from title matching and can be missing or wrong. Window titles are never written to the journal. Ordinary speech waits while Kurek is busy, while focus mode is on and during recognized fullscreen or media use. Use focus mode for calls and quiet periods.
 
+## Project memory and return reminders
+
+Ask by voice or Super+Shift+K. Project names refer to Git repositories directly under `~/dev/nodaysidle`. A named project takes precedence over a foreground window. Ambiguous window titles do not select a project.
+
+| Example | What Kurek can do |
+|---|---|
+| “Remember the storage decision for kurekizmo. We chose SQLite because the assistant must work offline.” | Ask for confirmation and store the choice and its rationale under one topic. |
+| “Why did we choose SQLite for kurekizmo?” | Retrieve the rationale and identify later corrections. |
+| “What changed in kurekizmo last month?” | Review dated project records. This timeline covers memory revisions, not the full Git log. |
+| “Remember my next step for kurekizmo is to test headset switching.” | Ask before recording an open step. |
+| “Pause the headset step in kurekizmo.” / “Mark it done.” | Confirm a revision under the same topic. Paused and completed steps stay silent. |
+| “Where did we leave off in kurekizmo?” | Combine current records, local Git status and last commit, pending project reminders and recent tool outcomes while the project was in focus. |
+
+Use `manage_memory(action=remember, project=..., category=decision|next_step, key=..., value=..., reason=...)`. Decisions require a reason. The key identifies a topic within one project. Use the same key for corrections. A next step has `state=open|paused|done` and can change state without repeating the value. Expiry is optional. Writes with a project go through the existing yes/no gate. A stale confirmation fails if the entry changed before acceptance. Kurek does not infer a task from a dirty tree, a commit, or an idle period.
+
+Use `manage_memory(action=recall, project=..., view=project|timeline)`. Filter by key, keywords or inclusive local dates `since` and `until`. Up to 12 records are returned, with a count of additional matches. Active steps come first in the current view. Timeline results link earlier and later versions. Withdrawing or expiring the current entry hides its chain from recall. The underlying ledger is append-only. Existing flat entries stay readable. The project view checks local Git refs without fetching. Activity is attributed by window focus and may be unrelated to the repository.
+
+To opt in to speech, enable `project_returns = true` in the same settings file or set `KUREK_PROJECT_RETURNS=1`. The default is off. On first sustained focus or after about 30 minutes away, Kurek waits at least 20 seconds and checks for a confirmed open step. He can speak the newest one and a local ahead count once per project per day from 08:00 to 21:00 local time. Busy, focus, live-call, pending-confirmation, fullscreen and recognized media sessions skip the opportunity. No speech is queued for later or sent to the phone. The visits table stores project names and times, never raw window titles.
+
 ## Silent nightly brief
 
 Set `nightly_brief = true` in `proactive.toml` with reminders enabled, or set `KUREK_NIGHTLY_BRIEF=1`. The default is off. Ask “What was in the last nightly brief?” by voice or Super+Shift+K. The `nightly` filter of `workstation_radar` reads the saved report with its check time. Asking for a fresh scan uses the ordinary radar.
