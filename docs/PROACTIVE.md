@@ -15,6 +15,16 @@ Use the microphone, Super (Cmd) + Shift + K or Kurek Remote. All three send prom
 
 The commitments tool accepts a local ISO time, a known repository name or a PID. A watch can issue a notification only. It cannot run commands. The existing OS reminder tool remains available. The project hint comes from title matching and can be missing or wrong. Window titles are never written to the journal. Ordinary speech waits while Kurek is busy, while focus mode is on and during recognized fullscreen or media use. Use focus mode for calls and quiet periods.
 
+## Silent nightly brief
+
+Set `nightly_brief = true` in `proactive.toml` with reminders enabled, or set `KUREK_NIGHTLY_BRIEF=1`. The default is off. Ask “What was in the last nightly brief?” by voice or Super+Shift+K. The `nightly` filter of `workstation_radar` reads the saved report with its check time. Asking for a fresh scan uses the ordinary radar.
+
+Kurek checks once a minute for a 04:00 local slot. It defers starting while in focus mode, recording, handling a turn, speaking or connected to a live voice call. After a restart it catches up on the latest due slot and counts intervening missed days after the first report. It stores one summary of up to 600 characters per slot in the `briefs` table in `commitments.db` and keeps the last 30 calendar days. There is no automatic speech, phone alert or model call.
+
+The job checks direct Git repos in `~/dev` and `~/dev/nodaysidle`, skipping symlinks. Ahead and behind refer to locally stored upstream refs, which can be stale. Missing upstream comparisons are unknown. Failed Git checks and repos with local clean or process filters count as unavailable. Git status ignores changes inside submodule worktrees. It never fetches, commits or pushes.
+
+The report includes CPU usage and temperature when available, RAM usage, free root disk space, failed system and user units, and a count of visible journal errors over 24 hours capped at 100+. It requests only the priority field from the journal. Missing checks are reported as unknown. The job cannot execute user-supplied commands, start builds or perform cleanup.
+
 ## Settings
 
 Copy `config/proactive.toml.example` to `~/.config/kurek/proactive.toml` and restart the service after changes. Without this file, local reminders are on, phone event delivery is off and semantic recall is available if a model is installed. Environment overrides are `KUREK_PROACTIVE`, `KUREK_PHONE_EVENTS` and `KUREK_SEMANTIC` with values 1 or 0. Additional denials in `remote_deny` combine with `KUREK_REMOTE_DENY`. They can restrict a tool or a named action. Existing remote execution and confirmation checks still apply.

@@ -50,6 +50,8 @@ class Coordinator:
                   id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, project TEXT,
                   tool TEXT, operation TEXT, status TEXT, verified INTEGER);
                 CREATE INDEX IF NOT EXISTS activity_time ON activity(created);
+                CREATE TABLE IF NOT EXISTS briefs(
+                  day TEXT PRIMARY KEY, created REAL NOT NULL, summary TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
             """)
         self.project = ""

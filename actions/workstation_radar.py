@@ -1,168 +1,117 @@
-"""
-actions/workstation_radar.py — Git workstation health radar for Kurek.
-Auto-discovered by core/action_loader.py.
-
-Capabilities:
-  • Scans all repositories under ~/dev in parallel.
-  • Detects dirty working trees (modified/untracked files), unpushed commits ahead of upstream, and stashes.
-  • Returns a high-density executive voice summary and structured markdown audit.
-"""
+"""Read-only workspace snapshot for interactive queries and the nightly brief."""
 from __future__ import annotations
 
 import concurrent.futures
-import subprocess
+import os
 from pathlib import Path
+import re
+import subprocess
 
-WORKSPACE_ROOTS = [
-    Path.home() / "dev",
-]
+WORKSPACE_ROOTS = [Path.home() / "dev", Path.home() / "dev/nodaysidle"]
 
 
 def _check_single_repo(repo_path: Path) -> dict | None:
+    # Avoid optional index writes, lazy fetches and repo-supplied executable helpers.
+    git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+           "-c", "core.hooksPath=/dev/null", "-C", str(repo_path)]
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     try:
-        # 1. Branch name
-        branch_res = subprocess.run(
-            ["git", "-C", str(repo_path), "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True, text=True, timeout=2
+        # Check both local and worktree configuration, excluding trusted user/system config.
+        filters = subprocess.run(
+            [*git, "config", "--includes", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"],
+            env=dict(env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+            capture_output=True, timeout=2,
         )
-        branch = branch_res.stdout.strip() or "HEAD"
-
-        # 2. Status porcelain
-        status_res = subprocess.run(
-            ["git", "-C", str(repo_path), "status", "--porcelain"],
-            capture_output=True, text=True, timeout=3
+        if filters.returncode != 1 or filters.stderr:
+            return None
+        status = subprocess.run(
+            [*git, "status", "--porcelain=v2", "--branch", "--show-stash",
+             "--untracked-files=normal", "--ignore-submodules=dirty"],
+            capture_output=True, text=True, errors="replace", timeout=4, env=env, check=True,
         )
-        lines = [l for l in status_res.stdout.splitlines() if l.strip()]
-        modified_count = sum(1 for l in lines if not l.startswith("??"))
-        untracked_count = sum(1 for l in lines if l.startswith("??"))
-        is_dirty = len(lines) > 0
-
-        # 3. Unpushed commits ahead of upstream
-        ahead_count = 0
-        upstream_res = subprocess.run(
-            ["git", "-C", str(repo_path), "rev-parse", "--abbrev-ref", "@{u}"],
-            capture_output=True, text=True, timeout=2
-        )
-        if upstream_res.returncode == 0:
-            log_res = subprocess.run(
-                ["git", "-C", str(repo_path), "log", "@{u}..HEAD", "--oneline"],
-                capture_output=True, text=True, timeout=2
-            )
-            ahead_count = len([l for l in log_res.stdout.splitlines() if l.strip()])
-
-        # 4. Stashes
-        stash_res = subprocess.run(
-            ["git", "-C", str(repo_path), "stash", "list"],
-            capture_output=True, text=True, timeout=2
-        )
-        stash_count = len([l for l in stash_res.stdout.splitlines() if l.strip()])
-
-        return {
-            "name": repo_path.name,
-            "path": str(repo_path),
-            "branch": branch,
-            "is_dirty": is_dirty,
-            "modified": modified_count,
-            "untracked": untracked_count,
-            "ahead": ahead_count,
-            "stashes": stash_count,
-        }
-    except Exception:
+        if status.stderr:
+            return None
+    except (OSError, subprocess.SubprocessError):
         return None
+
+    lines = status.stdout.splitlines()
+    headers = {key: value for line in lines if line.startswith("# ")
+               for key, _, value in [line[2:].partition(" ")]}
+    counts = re.fullmatch(r"\+(\d+) -(\d+)", headers.get("branch.ab", ""))
+    return {
+        "name": repo_path.name,
+        "branch": headers.get("branch.head", "unknown"),
+        "modified": sum(line.startswith(("1 ", "2 ", "u ")) for line in lines),
+        "untracked": sum(line.startswith("? ") for line in lines),
+        "ahead": int(counts[1]) if counts else None,
+        "behind": int(counts[2]) if counts else None,
+        "stashes": int(headers.get("stash", "0")),
+    }
+
+
+def scan():
+    repos = []
+    unavailable = 0
+    for root in WORKSPACE_ROOTS:
+        if root.is_symlink():
+            continue
+        try:
+            for path in root.iterdir():
+                if not path.is_symlink() and (path / ".git").exists():
+                    repos.append(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unavailable += 1
+    repos.sort(key=lambda path: path.name.casefold())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = [r for r in pool.map(_check_single_repo, repos) if r is not None]
+    return results, unavailable + len(repos) - len(results)
+
+
+def summary(results, unavailable):
+    dirty = [r for r in results if r["modified"] or r["untracked"]]
+    ahead = [r for r in results if r["ahead"]]
+    unknown = sum(r["ahead"] is None for r in results)
+    untracked = sum(bool(r["untracked"]) for r in results)
+
+    def names(group):
+        labels = [re.sub(r"[^\w.-]", "_", r["name"])[:32] for r in group[:3]]
+        return " (" + ", ".join(labels) + ")" if labels else ""
+
+    return (f"{len(results)} repos checked, {unavailable} unavailable. "
+            f"{len(dirty)} dirty{names(dirty)}, {untracked} with untracked files. "
+            f"{len(ahead)} ahead{names(ahead)}, {unknown} unknown vs local upstream refs.")
 
 
 def workstation_radar(parameters: dict | None = None, **kwargs) -> str:
-    repo_dirs: list[Path] = []
-    for root in WORKSPACE_ROOTS:
-        if not root.exists() or not root.is_dir():
-            continue
-        try:
-            for p in root.iterdir():
-                if p.is_dir() and (p / ".git").exists():
-                    repo_dirs.append(p)
-        except Exception:
-            pass
+    mode = (parameters or {}).get("filter", "actionable")
+    if mode == "nightly":
+        from core import nightly, proactive
+        return nightly.latest(proactive.current())
 
-    if not repo_dirs:
-        return "No git repositories found in ~/dev."
-
-    # Scan all repositories in parallel
-    results: list[dict] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
-        futures = {executor.submit(_check_single_repo, r): r for r in repo_dirs}
-        for future in concurrent.futures.as_completed(futures):
-            res = future.result()
-            if res:
-                results.append(res)
-
-    results.sort(key=lambda x: x["name"].lower())
-
-    dirty_repos = [r for r in results if r["is_dirty"]]
-    unpushed_repos = [r for r in results if r["ahead"] > 0]
-    stashed_repos = [r for r in results if r["stashes"] > 0]
-    clean_count = len(results) - len(dirty_repos)
-
-    # Executive Spoken Summary (Jarvis style)
-    summary_parts = [f"Scanned {len(results)} repositories across your workspace."]
-    if dirty_repos:
-        names = ", ".join(r["name"] for r in dirty_repos[:4])
-        more = f" and {len(dirty_repos) - 4} others" if len(dirty_repos) > 4 else ""
-        summary_parts.append(f"{len(dirty_repos)} dirty ({names}{more}).")
-    else:
-        summary_parts.append("Zero dirty repositories.")
-
-    if unpushed_repos:
-        names = ", ".join(f"{r['name']} ({r['ahead']} ahead)" for r in unpushed_repos[:3])
-        summary_parts.append(f"{len(unpushed_repos)} with unpushed commits: {names}.")
-    else:
-        summary_parts.append("All commits pushed to remotes.")
-
-    voice_summary = " ".join(summary_parts)
-
-    # Detailed Markdown Audit
-    report_lines = [
-        f"### 📡 Git Workstation Radar ({len(results)} repos total)",
-        f"**Status:** {voice_summary}\n",
-    ]
-
-    if dirty_repos:
-        report_lines.append("#### ⚠️ Repositories With Uncommitted Changes:")
-        for r in dirty_repos:
-            details = []
-            if r["modified"]:
-                details.append(f"{r['modified']} modified")
-            if r["untracked"]:
-                details.append(f"{r['untracked']} untracked")
-            report_lines.append(f"- **{r['name']}** (`{r['branch']}`): {', '.join(details)}")
-        report_lines.append("")
-
-    if unpushed_repos:
-        report_lines.append("#### 🚀 Repositories Ahead of Remote (Unpushed):")
-        for r in unpushed_repos:
-            report_lines.append(f"- **{r['name']}** (`{r['branch']}`): {r['ahead']} commit(s) ahead")
-        report_lines.append("")
-
-    if stashed_repos:
-        report_lines.append("#### 📦 Repositories With Stashes:")
-        for r in stashed_repos:
-            report_lines.append(f"- **{r['name']}**: {r['stashes']} stash(es)")
-        report_lines.append("")
-
-    report_lines.append(f"✅ **{clean_count} repositories are 100% clean and synced.**")
-
-    return "\n".join(report_lines)
+    results, unavailable = scan()
+    lines = [summary(results, unavailable)]
+    for repo in results:
+        details = [f"{repo[key]} {key}" for key in ("modified", "untracked", "ahead", "behind", "stashes")
+                   if repo[key]]
+        if repo["ahead"] is None:
+            details.append("upstream comparison unknown")
+        if details or mode == "all":
+            lines.append(f"- {repo['name']} ({repo['branch']}): {', '.join(details) or 'clean and even with local upstream ref'}")
+    return "\n".join(lines)
 
 
 TOOL = {
     "name": "workstation_radar",
-    "description": "Scans all repositories under ~/dev in parallel. Reports repositories with uncommitted changes, modified or untracked files, and unpushed commits ahead of upstream remotes.",
+    "description": "Check repos under ~/dev and ~/dev/nodaysidle for dirty files, stashes and commits ahead of local upstream refs. Use nightly for the last saved workstation and system health report.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "filter": {
                 "type": "STRING",
-                "description": "Report mode: 'actionable' (default, highlights only dirty or unpushed repos) or 'all'",
-                "enum": ["actionable", "all"]
+                "description": "actionable (default), all, or nightly (saved report only)",
+                "enum": ["actionable", "all", "nightly"]
             }
         }
     },

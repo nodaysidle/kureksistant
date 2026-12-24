@@ -43,7 +43,7 @@ def load_settings():
     import tomllib
     path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kurek/proactive.toml"
     settings = {"enabled": "KUREK_PROACTIVE", "phone_events": "KUREK_PHONE_EVENTS",
-                "semantic": "KUREK_SEMANTIC"}
+                "semantic": "KUREK_SEMANTIC", "nightly_brief": "KUREK_NIGHTLY_BRIEF"}
     try:
         values = tomllib.loads(path.read_text(encoding="utf-8"))
         if set(values) - settings.keys() - {"remote_deny"}:
@@ -57,7 +57,7 @@ def load_settings():
         return
     except (OSError, ValueError) as exc:
         print(f"[Kurek policy] Cannot load {path}: {exc}. Disabling optional features and remote tools.")
-        os.environ.update(KUREK_PROACTIVE="0", KUREK_SEMANTIC="0", KUREK_PHONE_EVENTS="0", KUREK_REMOTE_DENY="*")
+        os.environ.update(KUREK_PROACTIVE="0", KUREK_NIGHTLY_BRIEF="0", KUREK_SEMANTIC="0", KUREK_PHONE_EVENTS="0", KUREK_REMOTE_DENY="*")
         return
     for key, env in settings.items():
         if key in values:

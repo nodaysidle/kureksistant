@@ -1002,6 +1002,11 @@ class LiveVoiceManager:
         self._lock = threading.Lock()
         self._servers: dict[str, Server] = {}
         self._threads: list[threading.Thread] = []
+        self._active_calls = 0
+
+    def in_call(self) -> bool:
+        with self._lock:
+            return self._active_calls > 0
 
     def _handle_connection(self, ws: ServerConnection) -> None:
         session = LiveVoiceSession(
@@ -1010,7 +1015,13 @@ class LiveVoiceManager:
             stt_resolver=self._stt_resolver,
             pace_audio=self._pace_audio,
         )
-        session.run()
+        with self._lock:
+            self._active_calls += 1
+        try:
+            session.run()
+        finally:
+            with self._lock:
+                self._active_calls -= 1
 
     def bind_host(self, host: str) -> bool:
         """Bind a WebSocket server on ``host:self.port`` in a daemon thread."""

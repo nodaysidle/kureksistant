@@ -2,5 +2,7 @@
 enabled = true
 phone_events = false
 semantic = true
+# Silent local workstation report at 04:00. Ask for the nightly brief to read it.
+nightly_brief = false
 # Extra restrictions only. Examples include "send_message" and "manage_memory.forget".
 remote_deny = []

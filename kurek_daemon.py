@@ -2715,6 +2715,9 @@ def run_server(engine: KurekEngine, port: int = 8790):
                 )
 
     stop_event = threading.Event()
+    if os.getenv("KUREK_NIGHTLY_BRIEF") == "1" and proactive.current() is not None:
+        from core import nightly
+        nightly.start(proactive.current(), engine, live_manager, stop_event)
     if watch_tailscale:
         threading.Thread(
             target=_tailscale_rebind_loop,

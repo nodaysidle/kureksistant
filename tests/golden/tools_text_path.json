@@ -699,16 +699,17 @@
   "type": "function",
   "function": {
    "name": "workstation_radar",
-   "description": "Scans all repositories under ~/dev in parallel. Reports repositories with uncommitted changes, modified or untracked files, and unpushed commits ahead of upstream remotes.",
+   "description": "Check repos under ~/dev and ~/dev/nodaysidle for dirty files, stashes and commits ahead of local upstream refs. Use nightly for the last saved workstation and system health report.",
    "parameters": {
     "type": "object",
     "properties": {
      "filter": {
       "type": "string",
-      "description": "Report mode: 'actionable' (default, highlights only dirty or unpushed repos) or 'all'",
+      "description": "actionable (default), all, or nightly (saved report only)",
       "enum": [
        "actionable",
-       "all"
+       "all",
+       "nightly"
       ]
      }
     }
