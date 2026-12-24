@@ -9,6 +9,7 @@ import threading
 import psutil
 
 from actions import workstation_radar as radar
+from core.tool_result import ToolResult
 
 
 def _count(*command):
@@ -47,7 +48,8 @@ def latest(queue):
             row = db.execute("SELECT * FROM briefs ORDER BY day DESC LIMIT 1").fetchone()
         if row:
             created = datetime.fromtimestamp(row["created"])
-            return f"Nightly brief for {row['day']}, checked {created:%Y-%m-%d %H:%M}. {row['summary']}"
+            message = f"Nightly brief for {row['day']}, checked {created:%Y-%m-%d %H:%M}. {row['summary']}"
+            return ToolResult(message, "ok", day=row["day"])
     return "No saved nightly brief is available."
 
 

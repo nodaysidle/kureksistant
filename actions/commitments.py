@@ -25,13 +25,17 @@ def commitments(parameters: dict, **kwargs):
     op = parameters.get("action")
     try:
         if op == "list":
-            return describe(queue.pending())
+            rows = queue.pending()
+            return ToolResult(describe(rows), "ok", count=len(rows))
         if op == "journal":
             import json
             day = parameters.get("day") or datetime.now().date().isoformat()
-            return json.dumps(queue.journal(day))
+            rows = queue.journal(day)
+            return ToolResult(json.dumps(rows), "ok", count=len(rows))
         if op == "recent":
-            return "\n".join(f"#{r['id']} {r['kind']}: {r['message']}" for r in queue.recent()) or "No recent events."
+            rows = queue.recent()
+            text = "\n".join(f"#{r['id']} {r['kind']}: {r['message']}" for r in rows) or "No recent events."
+            return ToolResult(text, "ok", count=len(rows))
         if op in ("focus", "resume"):
             queue.focus(op == "focus")
             return "Focus mode on." if queue.focused() else "Focus mode off."

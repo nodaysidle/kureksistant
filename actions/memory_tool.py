@@ -165,6 +165,7 @@ def manage_memory(parameters: dict, **kwargs) -> str:
         return _project_request({**params, "action": action})
 
     if action == "recall":
+        from core.tool_result import ToolResult
         words = _keywords(params.get("query", ""))
         if not words:
             return "No search query provided."
@@ -188,8 +189,9 @@ def manage_memory(parameters: dict, **kwargs) -> str:
         found.sort(key=lambda f: f[0], reverse=True)
         lines = [line for _, line in found[:6]] + _search_daily_logs(words)
         if not lines:
-            return f"No memories or past conversations found matching '{params.get('query', '')}'."
-        return f"Found {len(lines)} matches:\n" + "\n".join(lines)
+            return ToolResult(f"No memories or past conversations found matching '{params.get('query', '')}'.",
+                              "ok", count=0)
+        return ToolResult(f"Found {len(lines)} matches:\n" + "\n".join(lines), "ok", count=len(lines))
 
     if action == "forget":
         return _forget(params)

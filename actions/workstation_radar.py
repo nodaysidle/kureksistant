@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from core.tool_result import ToolResult
+
 WORKSPACE_ROOTS = [Path.home() / "dev", Path.home() / "dev/nodaysidle"]
 
 
@@ -118,7 +120,7 @@ def workstation_radar(parameters: dict | None = None, **kwargs) -> str:
             details.append("upstream comparison unknown")
         if details or mode == "all":
             lines.append(f"- {repo['name']} ({repo['branch']}): {', '.join(details) or 'clean and even with local upstream ref'}")
-    return "\n".join(lines)
+    return ToolResult("\n".join(lines), "ok", checked=len(results), unavailable=unavailable)
 
 
 TOOL = {

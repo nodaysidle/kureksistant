@@ -7,6 +7,15 @@ and this project approximates [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
+### Fixed
+
+- A successful lookup could appear as failed when the result mentioned an earlier failure, even “Failed units: 0”. Nightly reports, project snapshots, memory searches and commitment lists now report the status of the lookup separately from the text they return.
+- Kurek now reads headings such as “Saved nightly brief, dated …” without replacing them with an unsupported-action warning. Actual claims about saving a file still require a matching tool outcome.
+
+This is a desktop patch. Update the desktop checkout and restart `kurek.service`. Kurek Remote stays at 0.3.2 and needs no reinstall.
+
 ## [0.3.2] - 2026-12-24
 
 ### Added

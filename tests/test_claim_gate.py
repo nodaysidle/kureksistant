@@ -164,3 +164,14 @@ def test_pending_claim_repaired_in_speech_and_history(monkeypatch, tmp_path):
     assert reply == engine.history[-1]["content"]
     assert reply in engine.tts.spoken
     assert engine.history[-1]["outcomes"][0]["outcome"] == "pending_confirmation"
+
+
+def test_saved_report_heading_is_not_a_new_write():
+    reads = [_entry("workstation_radar", filter="nightly")]
+    for text in ("Saved nightly brief, dated 2026-12-24, checked 22:46.",
+                 "Saved report: 12 repos.", "That is all the saved report contains."):
+        assert not claim_gate.evaluate(text, reads)
+        assert claim_gate.guard(text, reads) == text
+    for text in ("I saved the nightly report.", "Saved the report.", "Saved report to disk.", "Saved report for you.",
+                 "The saved report says I deleted a file.", "I saved the saved report."):
+        assert claim_gate.evaluate(text, reads)

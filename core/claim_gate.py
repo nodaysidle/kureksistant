@@ -101,11 +101,22 @@ def _said_by_you(text: str, start: int) -> bool:
     return bool(_YOU_BEFORE.search(text[:start]))
 
 
+# In a heading or noun phrase, "saved" describes an existing report.
+# Mask only that adjective so a later claim in the same sentence is still checked.
+_REPORT_LABEL = re.compile(
+    r"^saved(?=\s+(?:nightly\s+)?(?:brief|report)\b"
+    r"(?:\s*[:,—–]|\s+(?:dated|shows|says|contains)\b|\s+(?:from|for)\s+\d{4}-\d{2}-\d{2}\b|$))"
+    r"|(?P<article>\b(?:the|a|your|that|this)\s+)saved(?=\s+(?:nightly\s+)?(?:brief|report)\b)",
+    re.I,
+)
+
+
 def evaluate(sentence: str, ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Claims in one sentence that no outcome in this turn's ledger backs."""
     text = sentence.strip()
     if not text or "?" in text:
         return []
+    text = _REPORT_LABEL.sub(r"\g<article>prior", text)
     hits = []
     for claim, (pattern, _) in CLAIMS.items():
         m = pattern.search(text)

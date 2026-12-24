@@ -226,3 +226,25 @@ def test_remote_snapshot_honors_existing_denials(env, monkeypatch):
         monkeypatch.setenv("KUREK_REMOTE_DENY", blocked)
         result = KurekEngine._run_tool(None, "manage_memory", {"action": "recall", "view": "project"}, remote=True)
         assert "disabled" in result
+
+
+def test_report_contents_do_not_classify_the_read_as_failed(env, monkeypatch):
+    from actions import commitments
+    from core import claim_gate, nightly
+    q = env.queue
+    monkeypatch.setattr(nightly, "collect", lambda: "Failed units: system 0, user 0.")
+    nightly.run_due(q, datetime(2026, 12, 24, 5))
+    q.record("run", "exec", "failed")
+    q.emit("alert", "build failed")
+    q.watch("check failed build", project="alpha")
+    save(env, value="failed build", reason="Error: check logs")
+    results = [
+        workstation_radar.workstation_radar({"filter": "nightly"}),
+        memory_tool.manage_memory({"action": "recall", "project": "alpha", "view": "project"}),
+        memory_tool.manage_memory({"action": "recall", "project": "alpha", "view": "timeline"}),
+        *(commitments.commitments({"action": op}) for op in ("list", "recent", "journal")),
+    ]
+    for result in results:
+        assert "failed" in result.lower()
+        assert claim_gate.classify(result) == "ok"
+    assert claim_gate.classify("Tool 'run' failed: unavailable") == "failed"
