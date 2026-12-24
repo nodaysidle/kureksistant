@@ -7,6 +7,29 @@ and this project approximates [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
+### Added
+
+- **Project memory.** Ask “Where did we leave off?” for confirmed next steps, the last local commit, working tree changes, pending reminders and recent tool outcomes. Save a decision with its reason and ask what changed later. Project writes require a yes or no.
+- **Reminders that survive restarts.** Set a time, name a project to return to, or watch a process finish. List pending commitments, snooze alerts or say “Focus mode.” Kurek Remote 0.3.2 can receive events over Tailscale.
+- **Optional spoken returns.** After 20 seconds in a recognized project, Kurek can mention an open step once a day. Paused and completed steps stay quiet.
+- **Optional nightly report.** At 04:00 local time, Kurek checks Git and system health without speaking. Ask for the saved report when ready. Checks defer during focus mode, active turns and live calls.
+- **Local semantic recall.** An optional local model can find relevant conversations with different wording. Keyword search works without it.
+
+### Changed
+
+- Corrections preserve revision history. Forgotten or expired project records drop out of ordinary recall. Forgetting keeps the underlying audit record.
+- Tool outcomes distinguish verified results from pending, failed and uncertain actions. A guard checks explicit English completion claims before playback.
+- The Git scan now includes repositories directly under `~/dev/nodaysidle`. Branches without a usable upstream comparison show as unknown. Counts use local refs and can be stale.
+- Daily reflection can resume after interruption. It now processes the full eligible log in batches, which may increase model usage. Rule proposals still require manual approval.
+
+### Upgrading from 0.3.1
+
+Update the desktop installation first. Run `./install_linux.sh` from the updated directory, then `systemctl --user restart kurek.service` and `kurek doctor`. Existing ledger entries remain readable. Update the [Android app](docs/REMOTE.md) for phone alerts.
+
+Local reminders start enabled. [Choose which optional features to enable](docs/PROACTIVE.md#settings) in `~/.config/kurek/proactive.toml`. Spoken returns, nightly reports and phone alerts default to off. [Project memory](docs/PROACTIVE.md#project-memory-and-return-reminders) recognizes repositories directly under `~/dev/nodaysidle`.
+
 ## [0.3.1] - 2026-12-19
 
 ### Added

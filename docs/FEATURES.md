@@ -1,6 +1,6 @@
 # What Kurek can do
 
-Kurek has 28 tool modules in [`actions/`](../actions/). Each module declares a `TOOL` with a name and a description, and the model chooses among them. This page groups them by what they touch.
+Kurek has 29 tool modules in [`actions/`](../actions/). Each module declares a `TOOL` with a name and a description, and the model chooses among them. This page groups them by what they touch.
 
 ## Desktop
 
@@ -23,11 +23,19 @@ Kurek has 28 tool modules in [`actions/`](../actions/). Each module declares a `
 - Read-only codebase inspection, and git status across your project roots (`KUREK_CODEBASE_ROOTS`).
 - A sandboxed command runner (`run`). Remote prompts cannot use exec-capable tools unless `KUREK_REMOTE_ALLOW_EXEC=1`.
 - Background build and test watchdogs (`process_sentinel`).
+- [Project memory](PROACTIVE.md#project-memory-and-return-reminders) keeps decisions, reasons and next steps. Ask where you left off to see current records alongside local Git state and recent tool outcomes.
+- The optional [04:00 workstation report](PROACTIVE.md#silent-nightly-brief) combines repository and system health checks. It stays silent until requested.
 
 ## Web and daily tools
 
 - Web search, browser control, weather, reminders, YouTube and flight search.
 - Browser control uses the Chromium-family or Firefox browser it detects on the system.
+
+## Reminders and focus
+
+- [Commitments](PROACTIVE.md) survive restarts. Set one for a time, a return to a project or the end of a process.
+- Ask what is pending, snooze or cancel a reminder, or pause routine alerts with “Focus mode.”
+- [Kurek Remote](REMOTE.md#alerts) can deliver events on Android over Tailscale.
 
 ## Camera
 

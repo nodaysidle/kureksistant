@@ -23,7 +23,7 @@ Settings live in `.env` inside the install directory (loaded by `kurek.service` 
 | `KUREK_REMOTE_ALLOW_EXEC`, `KUREK_REMOTE_LOCAL_TTS` | Optional | Remote exec/unrestricted shell, and speak remote replies on PC. |
 | `KUREK_TTS_VOICE`, `KUREK_TTS_MODEL`, `KUREK_GEMINI_VOICE` | Optional | The OpenRouter Grok voice (default `altair`; also `eve`, `ara`, `rex`, `sal`, `leo`), the OpenRouter speech model (`x-ai/grok-voice-tts-1.0`), and the Gemini fallback voice (`Charon`). |
 
-`.env.example` also documents dictionary corrections (`KUREK_VOCAB_FILE`, read from reverseduo's `dictionary.json`), the observe-only claim gate (`KUREK_CLAIM_GATE`), project roots (`KUREK_CODEBASE_ROOTS`), Hermes continuity (`HERMES_PROFILE`, `HERMES_MEMORIES_DIR`), memory prompt cap (`KUREK_MEMORY_FILE_MAX_CHARS`), and per-turn timing logs (`KUREK_TIMING=1`).
+`.env.example` also documents dictionary corrections (`KUREK_VOCAB_FILE`, read from reverseduo's `dictionary.json`), the [completion claim check](PROACTIVE.md#execution-evidence) (`KUREK_CLAIM_GATE`), project roots (`KUREK_CODEBASE_ROOTS`), Hermes continuity (`HERMES_PROFILE`, `HERMES_MEMORIES_DIR`), memory prompt cap (`KUREK_MEMORY_FILE_MAX_CHARS`), and per-turn timing logs (`KUREK_TIMING=1`).
 
 ## Where things live
 
@@ -31,6 +31,8 @@ Settings live in `.env` inside the install directory (loaded by `kurek.service` 
 |---|---|
 | API keys and settings | `.env` in the install directory (legacy alternate store: `config/api_keys.json`) |
 | Standing rules | `~/.config/kurek/rules.toml` (`KUREK_RULES_FILE` overrides) |
+| [Reminder and project settings](PROACTIVE.md#settings) | `~/.config/kurek/proactive.toml` |
+| Watches, events, project visits, activity and nightly reports | `~/.local/state/kurek/commitments.db` |
 | Learned memory | `~/.local/share/kurek/kurek_memory.db` (`$XDG_DATA_HOME/kurek/`) |
 | Clipboard history | `~/.local/share/kurek/clipboard_history.json` |
 | Claim-gate log | `~/.local/share/kurek/claim-violations.jsonl` |
@@ -77,7 +79,7 @@ kurek status      # print daemon state
 | `TIMED OUT` from a tool | Tool ran past 120 s. Python cannot forcibly kill it, so it may finish in the background; Kurek does not retry it. |
 | Phone shows Offline or Busy | Offline: wrong host, port, or token, or Tailscale is down. Busy: daemon is still finishing the previous turn. |
 | Wrong token check | Returns `401` when tested from another Tailscale device. |
-| Claimed action did not happen | The observe-only claim gate logs mismatches to `~/.local/share/kurek/claim-violations.jsonl`. |
+| Claimed action did not happen | The default guard checks explicit English completion claims. Review `~/.local/share/kurek/claim-violations.jsonl` and the [limits of these checks](PROACTIVE.md#execution-evidence). |
 
 ## Stack and pipeline stages
 

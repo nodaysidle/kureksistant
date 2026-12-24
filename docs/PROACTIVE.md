@@ -46,7 +46,17 @@ The report includes CPU usage and temperature when available, RAM usage, free ro
 
 ## Settings
 
-Copy `config/proactive.toml.example` to `~/.config/kurek/proactive.toml` and restart the service after changes. Without this file, local reminders are on, phone event delivery is off and semantic recall is available if a model is installed. Environment overrides are `KUREK_PROACTIVE`, `KUREK_PHONE_EVENTS` and `KUREK_SEMANTIC` with values 1 or 0. Additional denials in `remote_deny` combine with `KUREK_REMOTE_DENY`. They can restrict a tool or a named action. Existing remote execution and confirmation checks still apply.
+Create `~/.config/kurek/proactive.toml` from the [example](../config/proactive.toml.example) or edit your existing file. Set the options you want to `true`, then run `systemctl --user restart kurek.service`. Environment values of `1` or `0` override the file.
+
+| Setting | Default | Environment override |
+|---|---|---|
+| `enabled` | On, starts the reminder dispatcher | `KUREK_PROACTIVE` |
+| `project_returns` | Off, requires the dispatcher | `KUREK_PROJECT_RETURNS` |
+| `nightly_brief` | Off, requires the dispatcher | `KUREK_NIGHTLY_BRIEF` |
+| `phone_events` | Off, requires remote pairing and the dispatcher | `KUREK_PHONE_EVENTS` |
+| `semantic` | On when the local model is installed | `KUREK_SEMANTIC` |
+
+Use `remote_deny` to restrict a tool or named action. These restrictions combine with `KUREK_REMOTE_DENY`. Existing remote execution and confirmation checks still apply.
 
 Kurek Remote 0.3.2 uses the existing Android alert service and the authenticated Tailscale connection. Set `phone_events = true` to deliver queued reminders, deferred results and resource alerts. Phone delivery can include earlier queued events. A phone delivery receipt is independent of speech. An explicit acknowledgement dismisses the event across channels. The phone must allow notifications.
 
