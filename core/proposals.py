@@ -71,7 +71,8 @@ def propose(proposed_by: str, rule: str, *, source: str, heard: str | None = Non
             print(f"[Proposals] refused: {label} is {len(text)} chars, over the {MAX_TEXT_CHARS}-char "
                   f"limit (MAX_TEXT_CHARS); it would have been stored cut off: {text[:40]}...", flush=True)
             return False
-    if _in_ledger(rule):
+    from memory.forgetting import RetiredFacts
+    if RetiredFacts().matches(f"{rule} {heard or ''}") or _in_ledger(rule):
         return False
 
     with _lock:

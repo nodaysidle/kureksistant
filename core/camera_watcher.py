@@ -1001,6 +1001,8 @@ class CameraWatcher:
         )
         cur_gray = _frame_to_gray_small(jpeg_bytes) if need_gray and jpeg_bytes is not None else None
 
+        # Other vehicles may aid detection, but must never trigger arrival speech or phone alerts.
+        detections = [d for d in detections if d.get("label") == "car"]
         clear_floor = min(cfg.confidence, cfg.clear_confidence)
         present_hits = [
             d for d in detections if float(d.get("confidence", 0.0)) >= clear_floor

@@ -128,6 +128,7 @@ def test_brain_failure_after_tools_says_what_they_did_and_keeps_the_turn(monkeyp
     assert [_no_ts(h) for h in engine.history] == [
         {"role": "user", "content": "make notes.md"},
         {"role": "assistant", "content": expected,
+         "outcomes": [{"tool": "file_controller", "outcome": "ok", "verified": False}],
          "tools": ['file_controller({"action": "create_file", "path": "notes.md"})']},
     ]
     assert len(calls) == 2
@@ -163,6 +164,7 @@ def test_cancelled_turn_keeps_its_tools_and_starts_no_more(monkeypatch, tmp_path
     assert [_no_ts(h) for h in engine.history] == [
         {"role": "user", "content": "make a.md and b.md"},
         {"role": "assistant", "content": daemon.CANCELLED_REPLY,
+         "outcomes": [{"tool": "file_controller", "outcome": "ok", "verified": False}],
          "tools": ['file_controller({"action": "create_file", "path": "a.md"})']},
     ]
 

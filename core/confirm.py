@@ -148,10 +148,13 @@ def resolve(accepted: bool) -> None:
 
     def _worker():
         try:
-            result = p.run() or "Done."
+            from core import proactive
+            result = p.run() or "Completion unverified."
+            proactive.record_completion("confirmation", result)
             _log(f"SYS: Confirmed — {p.title}. {result}")
         except Exception as e:
             _log(f"ERR: {p.title} failed — {e}")
+            proactive.record_completion("confirmation", "Error: action failed")
 
     threading.Thread(target=_worker, daemon=True,
                      name=f"confirm-{p.key}").start()

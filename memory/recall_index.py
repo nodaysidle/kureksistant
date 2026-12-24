@@ -90,11 +90,17 @@ def search(words: set[str], limit: int = 5, days: list[str] | None = None) -> li
     if not words:
         return []
     day_sql, day_args = _day_filter(days)
-    return _run(
+    lexical = _run(
         "SELECT day, text FROM daily_fts WHERE daily_fts MATCH ?" + day_sql +
         " ORDER BY bm25(daily_fts), day DESC LIMIT ?",
         (_query(words), *day_args, int(limit)),
     )
+    from memory import semantic
+    try:
+        return semantic.supplement(words, days, lexical, limit)
+    except Exception as exc:  # noqa: BLE001 — native tokenizer and ONNX exceptions must not break FTS
+        print(f"[Kurek Recall] Using lexical results: {type(exc).__name__}", flush=True)
+        return lexical
 
 
 def recent(days: list[str], limit: int = 5) -> list[tuple[str, str]]:
@@ -115,11 +121,15 @@ def _day_filter(days: list[str] | None) -> tuple[str, tuple[str, ...]]:
 
 
 def _run(sql: str, args: tuple[object, ...]) -> list[tuple[str, str]]:
+    from memory.forgetting import RetiredFacts
+    retired = RetiredFacts()
     with _lock:
         conn = _connect(None)
         try:
             conn.execute("BEGIN IMMEDIATE")
             _refresh(conn)
+            conn.create_function("visible_turn", 1, lambda text: int(not retired.matches(text)))
+            sql = sql.replace(" ORDER BY", " AND visible_turn(text) ORDER BY")
             rows = conn.execute(sql, args).fetchall()
             conn.execute("COMMIT")
         except BaseException:

@@ -43,4 +43,4 @@ When `KUREK_REMOTE_TOKEN` is configured, the daemon automatically starts a nativ
 
 ## Alerts
 
-Camera alerts are pushed to the app over the same connection. See [CAMERA.md](CAMERA.md).
+The app polls for camera alerts over the same connection. See [camera setup](CAMERA.md). Kurek Remote 0.3.2 also supports [optional reminders and events](PROACTIVE.md) with separate authenticated delivery receipts.

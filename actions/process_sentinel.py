@@ -142,6 +142,15 @@ def process_sentinel(parameters: dict, **kwargs) -> str:
     params = parameters or {}
     action = params.get("action", "watch").lower()
 
+    from core import proactive
+    events = proactive.current()
+    if events and action in ("list", "cancel"):
+        watches = [w for w in events.pending() if w["pid"]]
+        if action == "list":
+            return "\n".join(f"PID {w['pid']}: {w['message']}" for w in watches) or "No processes currently being watched."
+        target = str(params.get("target", "")).strip()
+        count = sum(events.cancel(w["id"]) for w in watches if target in ("all", str(w["pid"])))
+        return f"Cancelled {count} process watches." if count else "No watched job matching target."
     if action == "list":
         with _LOCK:
             if not WATCHED_JOBS:
@@ -170,6 +179,13 @@ def process_sentinel(parameters: dict, **kwargs) -> str:
 
     label = label_override or proc_name or f"Process {pid}"
 
+    if events:
+        from actions.run import _redact_secrets
+        try:
+            events.watch(_redact_secrets(label), pid=pid, birth=proactive.process_identity(pid))
+        except (ValueError, psutil.Error) as exc:
+            return f"Could not watch that process: {exc}"
+        return f"Watching {label} (PID {pid}). I will report when the process ends."
     with _LOCK:
         if pid in WATCHED_JOBS:
             return f"Already watching {label} (PID {pid})."

@@ -5,13 +5,9 @@ import sys
 import time
 from pathlib import Path
 
-try:
-    import pyautogui
-    pyautogui.FAILSAFE = True
-    pyautogui.PAUSE    = 0.06
-    _PYAUTOGUI = True
-except ImportError:
-    _PYAUTOGUI = False
+from actions._automation import pyautogui
+
+_PYAUTOGUI = True  # Display availability is checked at first use.
 
 try:
     import pyperclip
@@ -274,7 +270,8 @@ def send_message(
     if player:
         player.write_log(f"[msg] {result}")
 
-    return result
+    from core.tool_result import ToolResult
+    return ToolResult(result, "partial" if result.startswith("Typed") else "failed")
 
 
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────

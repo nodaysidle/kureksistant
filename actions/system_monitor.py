@@ -327,8 +327,8 @@ class SustainedResourceWatcher:
             self.record_sample()
 
             stats = self.get_stats()
-            # Require at least 25 samples (~125s) before asserting sustained threshold
-            if stats["samples"] >= min(25, self.max_samples // 2):
+            # Wait for the full reporting window before asserting a sustained threshold.
+            if stats.get("window_coverage_sec", 0) >= self.window_seconds:
                 now = time.time()
 
                 # Check Sustained CPU
@@ -394,7 +394,7 @@ def system_monitor(parameters: dict, player=None, session_memory=None) -> str:
         five_min = _GLOBAL_WATCHER.get_stats()
 
         avg_str = ""
-        if five_min["samples"] >= 5:
+        if five_min.get("window_coverage_sec", 0) >= 300:
             avg_str = f" Over the last 5 minutes, CPU averaged {five_min['avg_cpu']}% and RAM averaged {five_min['avg_ram']}%."
 
         gpu_str = f", GPU at {cur['gpu_percent']}%" if cur.get("gpu_percent") is not None else ""

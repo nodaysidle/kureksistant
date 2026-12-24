@@ -58,14 +58,14 @@ def test_active_ledger_row_is_not_proposed(tmp_path: Path) -> None:
     assert propose("a", "Koper is nice", source="s", path=p)  # resembles, is not the row
 
 
-def test_superseded_and_retracted_rows_do_not_block(tmp_path: Path) -> None:
+def test_superseded_and_retracted_rows_are_not_relearned(tmp_path: Path) -> None:
     p = tmp_path / "p.md"
     old = ledger.append("fact", "city: Koper", "test", key="city")
     ledger.append("fact", "city: Piran", "test", key="city")  # supersedes the Koper row
-    assert propose("a", "city: Koper", source="s", path=p)
+    assert not propose("a", "city: Koper", source="s", path=p)
     gone = ledger.append("fact", "pet: cat", "test", key="pet")
     reason = ledger.retract(gone, "she never had a cat", "test")
-    assert propose("a", "pet: cat", source="s", path=p)
+    assert not propose("a", "pet: cat", source="s", path=p)
     assert propose("a", "she never had a cat", source="s", path=p)  # a retraction's reason is not a memory
     assert old and reason
 

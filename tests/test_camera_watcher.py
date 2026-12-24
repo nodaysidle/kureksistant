@@ -169,6 +169,10 @@ def test_arrival_state_machine_requires_confirm_and_clear(tmp_path: Path):
     jpeg = _make_jpeg()
 
     with patch.object(watcher, "_emit_local_alert") as emit_mock:
+        for label in ("truck", "motorcycle", "bus"):
+            for _ in range(3):
+                assert watcher.process_detections([{"label": label, "confidence": 0.99}], jpeg, now=995) is None
+        emit_mock.assert_not_called()
         # 1st frame alone does not trigger
         assert watcher.process_detections(car, jpeg, now=1000.0) is None
         # 2nd consecutive frame triggers arrival alert

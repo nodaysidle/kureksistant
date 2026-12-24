@@ -1010,7 +1010,9 @@ def _spawn_unrestricted_shell(run_id: str, cmd_str: str, cwd_path: Path, timeout
             f"[{record.run_id}] Exit: {exit_code} | Duration: {duration:.2f}s | "
             f"Cwd: {cwd_path.name}\nCommand: {cmd_str}\n\n"
         )
-        return header + (capped_output or "(No output)")
+        from core.tool_result import Status, ToolResult
+        status: Status = "cancelled" if record.status == "cancelled" else ("ok" if exit_code == 0 else "failed")
+        return ToolResult(header + (capped_output or "(No output)"), status, exit_code=exit_code, run_id=run_id)
 
     except Exception as e:
         duration = time.time() - start_time
@@ -1591,7 +1593,9 @@ def _spawn_run(run_id: str, cmd_str: str, tokens: list[str], cwd_path: Path, tim
             f"[{record.run_id}] Exit: {exit_code} | Duration: {duration:.2f}s | "
             f"Cwd: {cwd_path.name}\nCommand: {cmd_str}\n\n"
         )
-        return header + (capped_output or "(No output)")
+        from core.tool_result import Status, ToolResult
+        status: Status = "cancelled" if record.status == "cancelled" else ("ok" if exit_code == 0 else "failed")
+        return ToolResult(header + (capped_output or "(No output)"), status, exit_code=exit_code, run_id=run_id)
 
     except Exception as e:
         duration = time.time() - start_time

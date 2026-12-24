@@ -1,0 +1,6 @@
+# Optional owner settings. Copy to ~/.config/kurek/proactive.toml and restart.
+enabled = true
+phone_events = false
+semantic = true
+# Extra restrictions only. Examples include "send_message" and "manage_memory.forget".
+remote_deny = []

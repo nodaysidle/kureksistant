@@ -109,10 +109,22 @@ class ActionRegistry:
         future = executor.submit(_call_handler, rec.handler, parameters, ctx or {})
         try:
             res = future.result(timeout=timeout)
-            return res or "Done."
+            from core.claim_gate import classify
+            from core.tool_result import ToolResult
+            if isinstance(res, ToolResult):
+                return res
+            if not res:
+                return ToolResult("No result returned. Completion is unverified.", "unknown")
+            return ToolResult(str(res), classify(res))
         except concurrent.futures.TimeoutError:
             if not future.cancel() and not beside_stuck:
                 running[name] = future
+
+                def completed(task):
+                    from core.proactive import record_completion
+                    record_completion(name, "Error: action failed" if task.exception() else task.result())
+
+                future.add_done_callback(completed)
             self._logger(f"Action '{name}' timed out after {timeout}s.")
             return timeout_result(name, timeout)
         except Exception as e:

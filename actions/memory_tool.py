@@ -64,7 +64,8 @@ def _forget(params: dict) -> str:
         ledger.retract(target, reason, f"manage_memory call {datetime.now():%Y-%m-%d}")
     except ledger.LedgerError as e:
         return f"Nothing was forgotten: {e}."
-    return f"Forgot memory #{target}."
+    from core.tool_result import ToolResult
+    return ToolResult(f"Forgot memory #{target}.", "ok", memory_id=target)
 
 
 def manage_memory(parameters: dict, **kwargs) -> str:
@@ -79,12 +80,16 @@ def manage_memory(parameters: dict, **kwargs) -> str:
         found: list[tuple[int, str]] = []
 
         # 1. Hermes memories and reference facts (~/MEMORY.md)
+        from memory.forgetting import RetiredFacts
+        retired = RetiredFacts()
         for label, text in reference.entries():
+            if retired.matches(text):
+                continue
             if score := _score(text, words):
                 found.append((score, f"• [{label}] {text}"))
 
         # 2. The learned-memory ledger, retractions included so recall shows what was withdrawn
-        for row in ledger.active():
+        for row in ledger.relevant(all_projects=True):
             if score := _score(row["text"], words):
                 found.append((score, _recall_line(row)))
 
@@ -96,6 +101,11 @@ def manage_memory(parameters: dict, **kwargs) -> str:
 
     if action == "forget":
         return _forget(params)
+
+    if action != "remember":
+        return "Unknown action: choose remember, recall or forget."
+    if params.get("replaces") is not None and _as_int(params["replaces"]) is None:
+        return "Nothing was saved: invalid memory id."
 
     # Default: remember
     key = params.get("key", "").strip()
@@ -114,14 +124,26 @@ def manage_memory(parameters: dict, **kwargs) -> str:
             kind = inferred_kind
 
     try:
+        project = params.get("project")
+        if project:
+            from core.context import project_names
+            if project not in project_names():
+                raise ledger.LedgerError("unknown project")
+        expires = None
+        if params.get("expires"):
+            expires = datetime.fromisoformat(params["expires"]).timestamp()
+            if expires <= datetime.now().timestamp():
+                raise ledger.LedgerError("expiry must be in the future")
         memory_id = ledger.append(
             kind, f"{key}: {value}", f"manage_memory call {datetime.now():%Y-%m-%d}",
             key=key, supersedes=_as_int(params.get("replaces")),
+            project=project, expires=expires, importance=int(params.get("importance", 0)),
         )
-    except ledger.LedgerError as e:
+    except (ledger.LedgerError, TypeError, ValueError, OverflowError) as e:
         return f"Nothing was saved: {e}."
 
-    return f"Remembered: {kind}/{key} = {value} (saved as memory #{memory_id})."
+    from core.tool_result import ToolResult
+    return ToolResult(f"Remembered: {kind}/{key} = {value} (saved as memory #{memory_id}).", "ok", memory_id=memory_id)
 
 
 def _as_int(value) -> int | None:
@@ -182,6 +204,9 @@ TOOL = {
                 "description": "'remember' to save a new fact, 'recall' to search stored facts, or 'forget' to withdraw a memory by #id",
                 "enum": ["remember", "recall", "forget"]
             },
+            "project": {"type": "STRING", "description": "Optional exact repository name for project-specific knowledge only."},
+            "expires": {"type": "STRING", "description": "Only for explicit temporary facts, ISO date and time when the fact stops applying."},
+            "importance": {"type": "INTEGER", "description": "0 normal, 1 important, 2 explicit lasting constraint."},
             "category": {
                 "type": "STRING",
                 "description": "Category for remember: 'identity', 'preferences', 'projects', 'relationships', 'wishes', or 'notes'",

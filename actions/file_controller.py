@@ -313,7 +313,9 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
             target.write_text(content, encoding="utf-8")
             push_undo(f"created {target.name}",
                       _undo_write(target, previous) if existed else _undo_create(target))
-            return _replaced(target, previous, old_bytes) if existed else f"File created: {os.path.abspath(target)}"
+            from core.tool_result import verified_write
+            msg = _replaced(target, previous, old_bytes) if existed else f"File created: {os.path.abspath(target)}"
+            return verified_write(msg, target, content)
 
         return _gated_write(target, f"create-{target.name}",
                             f"Create {target.name}", str(target), _do)
@@ -578,9 +580,10 @@ def write_file(path: str, name: str = "", content: str = "",
                 msg = f"Written to: {os.path.abspath(target)}"
             if undoable:
                 push_undo(f"wrote to {target.name}", _undo_write(target, previous))
-                return msg
-            return (f"{msg}. (Too large to keep a copy of the old contents, so this one "
-                    f"cannot be undone.)")
+            else:
+                msg += ". (Too large to keep a copy of the old contents, so this one cannot be undone.)"
+            from core.tool_result import verified_write
+            return verified_write(msg, target, content, old_bytes if append else 0)
 
         return _gated_write(target, f"write-{target.name}",
                             f"Write to {target.name}", str(target), _do)

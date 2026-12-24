@@ -13,13 +13,9 @@ from pathlib import Path
 from actions import _wtype
 from actions._hypr import active_window_info, hypr_dispatch, list_clients, window_matches
 
-try:
-    import pyautogui
-    pyautogui.FAILSAFE = True
-    pyautogui.PAUSE    = 0.05
-    _PYAUTOGUI = True
-except ImportError:
-    _PYAUTOGUI = False
+from actions._automation import pyautogui
+
+_PYAUTOGUI = True  # Display availability is checked at first use.
 
 try:
     import pyperclip

@@ -80,6 +80,7 @@ def test_execute_dream_cycle_align_none_no_attribute_error(monkeypatch, tmp_path
     monkeypatch.setattr("core.llm_client.query_deepseek", fake_query_deepseek)
 
     result = dream_cycle.execute_dream_cycle(force=True, day=today)
-    assert result["status"] == "success"
+    assert result["status"] == "error"
+    assert not (dreams / f"{today}.md").exists()
     # None guidance must not create a proposals file
     assert not (tmp_path / "kurek_proposed_rules.md").exists()

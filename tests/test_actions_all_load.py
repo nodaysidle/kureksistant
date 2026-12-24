@@ -21,6 +21,7 @@ EXPECTED_TOOLS = {
     "clipboard_tool.py": "manage_clipboard",
     "code_helper.py": "code_helper",
     "codebase.py": "codebase",
+    "commitments.py": "commitments",
     "computer_control.py": "computer_control",
     "computer_settings.py": "computer_settings",
     "desktop.py": "desktop_control",

@@ -5,19 +5,16 @@ import shutil
 import sys
 import time
 import subprocess
+from core.policy import ambiguous_close, volume_delta
 import platform
 from pathlib import Path
 
 def _is_hyprland() -> bool:
     return bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or shutil.which("hyprctl"))
 
-try:
-    import pyautogui
-    pyautogui.FAILSAFE = True
-    pyautogui.PAUSE    = 0.05
-    _PYAUTOGUI = True
-except ImportError:
-    _PYAUTOGUI = False
+from actions._automation import pyautogui
+
+_PYAUTOGUI = True  # Display availability is checked at first use.
 
 try:
     import pyperclip
@@ -706,7 +703,7 @@ _ALIASES = {
     "brightness_down": ("dimmer", "dim", "lower brightness", "decrease brightness"),
     # close_window first: "close this window" also contains "close this".
     "close_window":    ("close window", "close this window", "close the window"),
-    "close_tab":       ("close this", "close tab", "close this tab", "close the tab"),
+    "close_tab":       ("close tab", "close this tab", "close the tab"),
     "full_screen":     ("fullscreen", "maximise screen"),
     "show_desktop":    ("minimise everything", "go to desktop"),
     "lock_screen":     ("lock", "lock the pc", "lock computer"),
@@ -736,7 +733,7 @@ _ASK_WHAT_TO_CLOSE = ('Not done: "close it" does not say what to close. '
 
 
 def _is_bare_close_it(text: str) -> bool:
-    return " ".join((text or "").replace("_", " ").split()).lower().rstrip(".!").strip() == "close it"
+    return ambiguous_close(text or "")
 
 
 def _detect_action(description: str) -> dict:
@@ -757,6 +754,12 @@ def _detect_action(description: str) -> dict:
         return {"action": norm, "value": None}
 
     low = raw.lower()
+
+    if _is_bare_close_it(raw):
+        return {"action": "", "value": None}
+    delta = volume_delta(raw)
+    if delta is not None:
+        return {"action": "volume_down" if delta < 0 else "volume_up", "value": abs(delta)}
 
     # 2. "set volume to 30", "sesi 30 yap" — a number next to a volume word.
     num = re.search(r"(\d{1,3})\s*%?", low)
@@ -810,7 +813,7 @@ def computer_settings(
     description = params.get("description", "").strip()
     value       = params.get("value", None)
 
-    if _is_bare_close_it(raw_action or description):
+    if _is_bare_close_it(raw_action) or _is_bare_close_it(description):
         return _ASK_WHAT_TO_CLOSE
 
     if not raw_action and description:
@@ -846,15 +849,27 @@ def computer_settings(
             run=lambda f=func, a=action: (f(), f"{a} done.")[1],
         )
 
-    if action == "volume_set":
+    if action == "volume_set" or (action in ("volume_up", "volume_down") and value is not None):
         try:
-            target = int(value if value is not None else 50)
+            if value is None:
+                return "Please specify the target volume."
             before = volume_get()
+            target = int(value)
+            if action != "volume_set":
+                if before is None:
+                    return "Could not read the current volume. No change made."
+                target = before + abs(target) * (-1 if action == "volume_down" else 1)
+            target = max(0, min(100, target))
             volume_set(target)
             if before is not None:
                 push_undo(f"volume {before}% → {target}%",
                           lambda b=before: (volume_set(b), f"Back to {b}%.")[1])
-            return f"Volume set to {target}%."
+            actual = volume_get()
+            if actual is None:
+                return "Could not verify the resulting volume."
+            if actual != target:
+                return f"Could not reach {target}%. Volume is {actual}%."
+            return f"Volume set to {actual}%."
         except Exception as e:
             return f"Could not set volume: {e}"
 
@@ -923,6 +938,9 @@ def computer_settings(
         push_undo("dark mode toggled",
                   lambda: (dark_mode(), "Theme switched back.")[1])
 
+    if action in ("volume_up", "volume_down"):
+        actual = volume_get()
+        return f"Volume is {actual}%." if actual is not None else "Could not verify the resulting volume."
     return f"Done: {action}."
 
 

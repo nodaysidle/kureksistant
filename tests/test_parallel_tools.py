@@ -130,6 +130,7 @@ def test_cancel_during_the_round_records_every_call(monkeypatch, tmp_path):
     assert [_no_ts(h) for h in engine.history] == [
         {"role": "user", "content": "a and b"},
         {"role": "assistant", "content": daemon.CANCELLED_REPLY,
+         "outcomes": [{"tool": "web_search", "outcome": "ok", "verified": False}] * 2,
          "tools": ['web_search({"query": "a"})', 'web_search({"query": "b"})']},
     ]
 

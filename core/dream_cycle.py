@@ -17,6 +17,10 @@ Flow (runs early morning, reflects on the previous day by default):
 """
 from __future__ import annotations
 
+from typing import TypedDict
+import hashlib
+import json
+import threading
 import os
 import re
 import tempfile
@@ -119,7 +123,44 @@ def _existing_rules() -> str:
         return ""
 
 
+class Checkpoint(TypedDict):
+    digest: str
+    prose: list[str]
+    completed: int
+    proposed: int
+
+
+_cycle_lock = threading.Lock()
+
+
+def _batches(text: str, limit: int = 12000):
+    """Keep normal turns together. Split oversized turns without dropping any text."""
+    batch = ""
+    for turn in re.split(r"(?m)(?=^### \[[^\n]+\] turn$)", text):
+        if batch.strip() and len(batch) + len(turn) > limit:
+            yield batch
+            batch = ""
+        batch += turn
+        while len(batch) > limit:
+            yield batch[:limit]
+            batch = batch[limit:]
+    if batch.strip():
+        yield batch
+
+
+def pending_days() -> list[str]:
+    """Retry unfinished days across midnight, excluding the current scheduled sweep."""
+    yesterday = (datetime.now() - timedelta(days=1)).date().isoformat()
+    return sorted(p.name[1:11] for p in DREAMS_DIR.glob(".????-??-??.progress.json")
+                  if p.name[1:11] < yesterday and not (DREAMS_DIR / f"{p.name[1:11]}.md").exists())
+
+
 def execute_dream_cycle(force: bool = False, day: str | None = None) -> dict:
+    with _cycle_lock:
+        return _execute(force, day)
+
+
+def _execute(force: bool = False, day: str | None = None) -> dict:
     """Reflect on ``day`` (YYYY-MM-DD; default: yesterday).
 
     Returns {"status": "success", "date", "dream_file", "proposals_file", "proposed"},
@@ -127,6 +168,8 @@ def execute_dream_cycle(force: bool = False, day: str | None = None) -> dict:
     {"status": "error", "date", "message"} (nothing written; safe to retry).
     """
     target_day = day or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", target_day):
+        raise ValueError("Expected YYYY-MM-DD")
     dream_file = DREAMS_DIR / f"{target_day}.md"
 
     if dream_file.exists() and not force:
@@ -142,13 +185,16 @@ def execute_dream_cycle(force: bool = False, day: str | None = None) -> dict:
     daily_file = MEMORY_DIR / f"{target_day}.md"
     if daily_file.exists():
         recent_content += daily_file.read_text(encoding="utf-8")
+    from memory.forgetting import RetiredFacts
+    retired = RetiredFacts()
+    recent_content = retired.filter_log(recent_content)
     user_turns = _user_turns(recent_content)  # before the fallbacks below: only the real log counts
 
     if not recent_content.strip():
         # Fallback to recent core memory
         core_mem = HOME / "MEMORY.md"
         if core_mem.exists():
-            recent_content = core_mem.read_text(encoding="utf-8")[-2000:]
+            recent_content = retired.filter_lines(core_mem.read_text(encoding="utf-8"))[-2000:]
 
     if not recent_content.strip():
         recent_content = "Quiet day on the workstation. Clean compiling and steady maintenance."
@@ -156,41 +202,57 @@ def execute_dream_cycle(force: bool = False, day: str | None = None) -> dict:
     # 2. Generate Prose Dream via DeepSeek
     from core.llm_client import query_deepseek
 
-    dream_prompt = f"""You are the subconscious reflective layer of Kurek (JARVIS).
+    checkpoint = DREAMS_DIR / f".{target_day}.progress.json"
+    rules_now = _existing_rules()
+    known_now = retired.filter_lines(_known_now())
+    known = f"{rules_now}\n{known_now}"
+    digest = hashlib.sha256((recent_content + "\0" + known).encode()).hexdigest()
+    progress: Checkpoint = {"digest": digest, "prose": [], "completed": 0, "proposed": 0}
+    if not force and checkpoint.is_file():
+        try:
+            saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            saved = {}
+        if (isinstance(saved, dict) and saved.get("digest") == digest
+                and isinstance(saved.get("completed"), int) and isinstance(saved.get("proposed"), int)
+                and isinstance(saved.get("prose"), list) and all(isinstance(s, str) for s in saved["prose"])
+                and 0 <= saved["completed"] <= len(saved["prose"]) <= saved["completed"] + 1):
+            progress = Checkpoint(digest=digest, completed=saved["completed"],
+                                  proposed=saved["proposed"], prose=saved["prose"])
+    proposed = progress["proposed"]
+    no_quote = not_found = 0
+
+    def save():
+        _atomic_write_text(checkpoint, json.dumps(progress))
+
+    for index, batch in enumerate(_batches(recent_content)):
+        if index < progress["completed"]:
+            continue
+        if index == len(progress["prose"]):
+            dream_prompt = f"""You are the subconscious reflective layer of Kurek (JARVIS).
 Review the user interactions and activities from {target_day}:
 
-{recent_content[-4000:]}
+{batch}
 
 Write an evocative, prose reflection ("Dream") summarizing the day's technical achievements, human-agent collaboration, and cognitive themes.
 Do not output robotic bullet points. Write 2-3 atmospheric paragraphs.
 """
 
-    resp = query_deepseek(
-        messages=[{"role": "user", "content": dream_prompt}],
-        model="deepseek-flash"
-    )
-    dream_prose = text_from_llm_response(resp)
-    if not dream_prose:
-        msg = f"DeepSeek returned no dream for {target_day}; will retry on the next sweep."
-        print(f"[Muse Dream] {msg}", flush=True)
-        return {"status": "error", "date": target_day, "message": msg}
+            resp = query_deepseek(
+                messages=[{"role": "user", "content": dream_prompt}],
+                model="deepseek-flash"
+            )
+            dream_prose = text_from_llm_response(resp)
+            if not dream_prose:
+                msg = f"DeepSeek returned no dream for {target_day}; will retry on the next sweep."
+                print(f"[Muse Dream] {msg}", flush=True)
+                return {"status": "error", "date": target_day, "message": msg}
 
-    # Write Dream Journal
-    DREAMS_DIR.mkdir(parents=True, exist_ok=True)
-    dream_header = f"""# Dream Journal: {target_day}
-<!-- prompt_hoisted: false -->
+            progress["prose"].append(dream_prose)
+            save()
+        align_prompt = f"""Review the interactions from {target_day} and extract what is new and lasting:
 
-{dream_prose}
-"""
-    _atomic_write_text(dream_file, dream_header)
-    print(f"[Muse Dream] 🌙 Wrote dream journal: {dream_file.name}", flush=True)
-
-    # 4. Propose rules from the day's guidance
-    rules_now = _existing_rules()
-    known_now = _known_now()
-    align_prompt = f"""Review the interactions from {target_day} and extract what is new and lasting:
-
-{recent_content[-4000:]}
+{batch}
 
 Rules the user already has. Do not repeat or rephrase any of them:
 {rules_now or "(none)"}
@@ -207,25 +269,42 @@ Return a concise Markdown block with exactly these two sections. End every bulle
 
 Only the user's own words count: leave out anything you saw only in a **Kurek:** line. Leave out anything the rules or today's knowledge already say, anything they contradict (it was corrected), one-off tasks, and remarks about Kurek's own mistakes. If there is nothing new, return exactly: NONE
 """
-    align_resp = query_deepseek(
-        messages=[{"role": "user", "content": align_prompt}],
-        model="deepseek-flash"
-    )
-    guidance = text_from_llm_response(align_resp)
-    known = f"{rules_now}\n{known_now}"
-    proposed = no_quote = not_found = 0
-    for kind, bullet in guidance_items(guidance):
-        statement, _, quote = bullet.partition("||")
-        statement, quote = statement.strip(), quote.strip().strip("\"“”'").strip()
-        if _already_known(statement, known):
-            continue
-        if not quote:
-            no_quote += 1
-        elif not any(_fold(quote) in turn for turn in user_turns):
-            not_found += 1
-        else:
-            proposed += propose(f"dream cycle ({target_day})", statement, heard=quote,
-                                source=f"memory/{target_day}.md", kind=kind)
+        align_resp = query_deepseek(
+            messages=[{"role": "user", "content": align_prompt}],
+            model="deepseek-flash"
+        )
+        guidance = text_from_llm_response(align_resp)
+        if not guidance:
+            return {"status": "error", "date": target_day,
+                    "message": "Knowledge extraction incomplete. Will resume on the next sweep."}
+        for kind, bullet in guidance_items(guidance):
+            statement, _, quote = bullet.partition("||")
+            statement, quote = statement.strip(), quote.strip().strip("\"“”'").strip()
+            if _already_known(statement, known):
+                continue
+            if not quote:
+                no_quote += 1
+            elif not any(_fold(quote) in turn for turn in user_turns):
+                not_found += 1
+            else:
+                proposed += propose(f"dream cycle ({target_day})", statement, heard=quote,
+                                    source=f"memory/{target_day}.md", kind=kind)
+        progress["completed"] = index + 1
+        progress["proposed"] = proposed
+        save()
+
+    dream_prose = "\n\n".join(progress["prose"])
+    # Write Dream Journal
+    DREAMS_DIR.mkdir(parents=True, exist_ok=True)
+    dream_header = f"""# Dream Journal: {target_day}
+<!-- prompt_hoisted: false -->
+
+{dream_prose}
+"""
+    _atomic_write_text(dream_file, dream_header)
+    print(f"[Muse Dream] 🌙 Wrote dream journal: {dream_file.name}", flush=True)
+
+    checkpoint.unlink(missing_ok=True)
     if no_quote or not_found:
         print(f"[Muse Dream] dropped {no_quote + not_found} proposal(s) without the user's own words: "
               f"{no_quote} with no quote, {not_found} whose quote is not in a User line of "

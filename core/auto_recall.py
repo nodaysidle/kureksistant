@@ -38,7 +38,7 @@ _SPANS: list[tuple[re.Pattern, object]] = [
 # Prompts about past conversation that name no date: search every day.
 _CUES = re.compile(
     r"\b(what did i (say|tell you|ask)|did i (tell|mention|say)|remember when|we (talked|spoke) about"
-    r"|last time we|you said)\b"
+    r"|last time we|you said|where did we leave off|what did we (?:discuss|decide))\b"
 )
 
 # Words that place the question in time and say nothing about its subject (plain English
@@ -47,7 +47,7 @@ _NOT_SUBJECT = frozenset(
     (
         "yesterday days day ago last past week weeks today earlier morning this time remember talked "
         "spoke said say tell told mention mentioned ask asked discuss discussed conversation "
-        "talk talking speak chat chatted work worked working do doing done in per"
+        "talk talking speak chat chatted work worked working do doing done in per where leave off discuss decide"
     ).split()
     + list(_NUMBERS)
     + list(_WEEKDAYS)
@@ -87,6 +87,13 @@ def recall_block(prompt: str, today: date | None = None) -> str | None:
     days = window(prompt, today)
     if days is None:
         return None
+    if "where did we leave off" in prompt.casefold() and not days:
+        from core.proactive import current
+        events = current()
+        base = today or date.today()
+        days = [(base - timedelta(days=d)).isoformat() for d in range(8)]
+        if events and events.project and not _subject_words(prompt):
+            prompt = f"{prompt} {events.project}"
     words = _subject_words(prompt)
     if words:
         # A question with a subject the logs don't mention ("F1 results last week")

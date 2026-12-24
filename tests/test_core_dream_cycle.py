@@ -67,7 +67,7 @@ def test_defaults_to_yesterday(monkeypatch, home: Path) -> None:
 
 
 def test_explicit_day(monkeypatch, home: Path) -> None:
-    _fake_llm(monkeypatch, ["Dream.", None])
+    _fake_llm(monkeypatch, ["Dream.", "NONE"])
     res = dream_cycle.execute_dream_cycle(day="2026-01-02")
     assert res["date"] == "2026-01-02"
     assert (home / "dreams" / "2026-01-02.md").exists()

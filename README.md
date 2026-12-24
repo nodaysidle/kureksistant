@@ -68,7 +68,7 @@ Middle-click / SUPER+SHIFT+K / kurek CLI / Kurek Remote
   -> listen       voice activity detection with room calibration, or plain text
   -> transcribe   OpenRouter Whisper or Deepgram Nova-2 when a key is set, else local faster-whisper
   -> think        DeepSeek-Flash, with your rules, memory ledger and recent chat
-  -> act          28 tool modules in actions/
+  -> act          29 tool modules in actions/
   -> speak        Grok voice Altair via OpenRouter, then Gemini, then spd-say
 ```
 
@@ -98,6 +98,8 @@ Kurek Remote turns your phone into a hands-free voice companion for your Arch wo
 
 ## Memory you control
 
+See [commitments, focus mode and recall](docs/PROACTIVE.md) for the new voice commands and local settings.
+
 Your rules live in a file you write by hand, and Kurek never edits it. What Kurek learns goes to an append-only ledger; a correction supersedes an old entry without deleting it. Kurek proposes rules but never applies one until you copy it in. See [docs/ANTI-DRIFT.md](docs/ANTI-DRIFT.md).
 
 ## Known limits
@@ -105,7 +107,7 @@ Your rules live in a file you write by hand, and Kurek never edits it. What Kure
 - Arch-family installer only; other distributions are untested.
 - Best voice quality needs your own cloud keys. Speech in/out have local fallbacks (faster-whisper, `spd-say`), but reasoning always needs your DeepSeek key — there is no offline brain.
 - Camera watcher detects vehicles in a fixed region; it is not a general vision system.
-- The Android remote (Kurek Remote 0.3.1) pairs over Tailscale; remote access is off by default. Setup: [docs/REMOTE.md](docs/REMOTE.md).
+- The Android remote (Kurek Remote 0.3.2) pairs over Tailscale; remote access is off by default. Setup: [docs/REMOTE.md](docs/REMOTE.md).
 
 ## Documentation
 

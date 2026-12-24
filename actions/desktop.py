@@ -8,11 +8,9 @@ import platform
 from pathlib import Path
 from datetime import datetime
 
-try:
-    import pyautogui
-    _PYAUTOGUI = True
-except ImportError:
-    _PYAUTOGUI = False
+from actions._automation import pyautogui
+
+_PYAUTOGUI = True  # Display availability is checked at first use.
 
 _OS = platform.system()  # "Darwin" | "Linux"
 

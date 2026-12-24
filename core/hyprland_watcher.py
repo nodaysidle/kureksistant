@@ -137,7 +137,10 @@ class HyprlandEventWatcher:
         self._handle_event(event_type, event_data)
 
     def _handle_event(self, event_type: str, event_data: str) -> None:
-        if event_type == "activewindow":
+        if event_type == "fullscreen":
+            with self._lock:
+                self._active_window["fullscreen"] = event_data == "1"
+        elif event_type == "activewindow":
             # class,title
             parts = event_data.split(",", 1)
             win_cls = parts[0]

@@ -47,6 +47,7 @@ public class CameraAlertService extends Service {
     private static final String KEY_LAST_ALERT_ID = "kurek_last_alert_id_v2";
 
     private static final String CHANNEL_MONITOR = "camera_monitor";
+    private static final String CHANNEL_EVENTS = "kurek_events";
     private static final String CHANNEL_ALERTS = "camera_alerts";
     private static final int MONITOR_NOTIFICATION_ID = 20;
     private static final int ALERT_NOTIFICATION_BASE = 200;
@@ -100,6 +101,7 @@ public class CameraAlertService extends Service {
             boolean ok = false;
             try {
                 ok = pollOnce();
+                if (ok && running) pollEvents();
             } catch (Exception ignored) {
                 // Transient Tailscale / Wi-Fi hiccups are retried with exponential backoff.
             }
@@ -121,6 +123,53 @@ public class CameraAlertService extends Service {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
+            }
+        }
+    }
+
+    // Acknowledge only after Android accepts the notification. A lost response
+    // replaces the same notification on retry instead of posting a duplicate.
+    private void pollEvents() throws Exception {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null || !nm.areNotificationsEnabled()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = nm.getNotificationChannel(CHANNEL_EVENTS);
+            if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return;
+        }
+        String base = "http://" + KurekPrefs.getHost(this) + ":" + KurekPrefs.getPort(this) + "/remote/events";
+        String auth = "Bearer " + KurekPrefs.getToken(this);
+        Request req = new Request.Builder().url(base).header("Authorization", auth).build();
+        Call call = KurekHttp.alertClient().newCall(req);
+        activeCall.set(call);
+        JSONArray events;
+        try (Response response = call.execute()) {
+            if (!response.isSuccessful() || response.body() == null) return;
+            events = new JSONObject(response.body().string()).optJSONArray("events");
+        } finally {
+            activeCall.compareAndSet(call, null);
+        }
+        if (events == null) return;
+        for (int i = 0; running && i < events.length(); i++) {
+            JSONObject event = events.getJSONObject(i);
+            long id = event.getLong("id");
+            String message = event.getString("message");
+            PendingIntent open = PendingIntent.getActivity(this, 0,
+                    new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            nm.notify("event-" + id, 1, new NotificationCompat.Builder(this, CHANNEL_EVENTS)
+                    .setSmallIcon(R.drawable.ic_mic).setContentTitle("Kurek · " + event.getString("kind"))
+                    .setContentText(message).setStyle(new NotificationCompat.BigTextStyle().bigText(message))
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setContentIntent(open)
+                    .setOnlyAlertOnce(true).setAutoCancel(true).build());
+            okhttp3.RequestBody body = okhttp3.RequestBody.create(
+                    new JSONObject().put("id", id).toString(), okhttp3.MediaType.get("application/json"));
+            Request ack = new Request.Builder().url(base + "/ack").header("Authorization", auth).post(body).build();
+            Call delivery = KurekHttp.alertClient().newCall(ack);
+            activeCall.set(delivery);
+            try (Response response = delivery.execute()) {
+                if (!response.isSuccessful()) return;
+            } finally {
+                activeCall.compareAndSet(delivery, null);
             }
         }
     }
@@ -313,6 +362,8 @@ public class CameraAlertService extends Service {
         );
         alerts.enableVibration(true);
         nm.createNotificationChannel(alerts);
+        nm.createNotificationChannel(new NotificationChannel(
+                CHANNEL_EVENTS, "Kurek reminders and events", NotificationManager.IMPORTANCE_DEFAULT));
     }
 
     @Override

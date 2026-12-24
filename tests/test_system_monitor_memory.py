@@ -49,7 +49,7 @@ def status(monkeypatch, tmp_path):
         monkeypatch.setattr(sm.psutil, "pids", lambda: [1, 2])
         monkeypatch.setattr(sm, "_get_cpu_temp", lambda: 49.0)
         monkeypatch.setattr(sm, "_get_gpu_usage", lambda: -1.0)
-        stats = {"samples": 9, "avg_cpu": 6.5, "avg_ram": 76.4}
+        stats = {"samples": 60, "window_coverage_sec": 300, "avg_cpu": 6.5, "avg_ram": 76.4}
         monkeypatch.setattr(
             sm, "_GLOBAL_WATCHER", SimpleNamespace(get_stats=lambda: stats)
         )

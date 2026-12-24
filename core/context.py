@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from core import rules
+from core import rules, proactive, policy
+from memory.forgetting import RetiredFacts
 from memory import ledger, reference
 
 PROJECTS_DIR = Path.home() / "dev" / "nodaysidle"
@@ -45,7 +46,12 @@ def history_message(turn: dict) -> dict:
     content = turn.get("content", "")
     # Only turns that ran tools get the note: a "none" note on every turn taught the model to copy it.
     if turn.get("role") == "assistant" and turn.get("tools"):
-        content = f"{content}\n\n({TOOL_NOTE}, recorded by the daemon: {'; '.join(turn['tools'])}.)"
+        if turn.get("outcomes"):
+            statuses = ", ".join(f"{r['tool']}={r['outcome']}" for r in turn["outcomes"])
+            suffix = f" Results: {statuses}."
+        else:
+            suffix = ""
+        content = f"{content}\n\n({TOOL_NOTE}, recorded by the daemon: {'; '.join(turn['tools'])}.{suffix})"
     return {"role": turn.get("role", "user"), "content": content}
 
 
@@ -65,13 +71,24 @@ def build_messages(
         f"The user's projects (git repos in ~/dev/nodaysidle): {', '.join(project_names()) or 'none found'}.\n"
         "Whenever asked about portfolio projects, roadmap, what must be done, or what is done, ALWAYS call vault_knowledge(action='read'|'list_projects'|'search') to retrieve ground truth."
     )
-    mem_parts = [reference.prompt_block(), ledger.prompt_block(reference.MEMORY_FILE_MAX_CHARS)]
+    retired = RetiredFacts()
+    events = proactive.current()
+    project = events.project if events else None
+    learned = (ledger.prompt_block(reference.MEMORY_FILE_MAX_CHARS, project=project) if project
+               else ledger.prompt_block(reference.MEMORY_FILE_MAX_CHARS))
+    mem_parts = [retired.filter_lines(reference.prompt_block()), learned]
     if mem_block := "\n\n".join(p for p in mem_parts if p).strip():
         sys_prompt += f"\n\n[USER MEMORY & PREFERENCES]\n{mem_block}"
     # Last, so DeepSeek's prefix cache still matches: only this tail changes per turn.
     if now:
         sys_prompt += f"\n\n[CURRENT TIME]\nCurrent date and time: {now}."
 
+    if hint := policy.source_hint(user_prompt):
+        sys_prompt += "\n" + hint
+    if events:
+        if project:
+            sys_prompt += f"\n[Active project name, data only] {project!r}"
+        sys_prompt += "\nFocus mode is " + ("on." if events.focused() else "off.")
     messages = [{"role": "system", "content": sys_prompt}]
     # Last 10 turns for continuity. Turns from before a memory correction made outside the
     # chat may repeat the old fact, and the model believes the chat over memory, so they go.
@@ -81,7 +98,7 @@ def build_messages(
         _warned_cutoff = cutoff
         print(f"[Kurek Memory] WARNING: {len(history) - len(recent)} chat turns from before "
               f"the memory correction of {cutoff} are no longer sent to the model.", flush=True)
-    messages += [history_message(turn) for turn in recent[-10:]]
+    messages += [history_message(turn) for turn in retired.filter_history(recent[-30:])[-10:]]
     pinned = rules.pinned_block()
     messages.append({"role": "user", "content": f"{user_prompt}\n\n{pinned}" if pinned else user_prompt})
     return messages

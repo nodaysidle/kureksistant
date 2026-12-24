@@ -49,6 +49,8 @@ from memory.config_manager import (
     load_api_keys,
     get_remote_token,
 )
+from core import proactive, policy
+from core.tool_result import history_outcomes, safe_args as history_args
 from core.decision_client import (
     SCREEN_CONTEXT_THRESHOLD,
     auto_screen_enabled,
@@ -70,7 +72,8 @@ from core.mpv_sink import get_mpv_sink
 from core.timing import begin_query, current_timing, end_query, mark as timing_mark
 from core import auto_recall, claim_gate, confirm, tool_tiers, vocabulary
 from core.proposals import propose
-from core.context import TOOL_NOTE, WHO_WINS, build_messages
+from core.context import TOOL_NOTE, build_messages
+from core.persona import build_persona
 from memory.atomic_io import atomic_write_text
 from memory.paths import history_path, migrate_legacy_runtime_files
 
@@ -746,7 +749,10 @@ class KurekEngine:
             def _on_resource_alert(msg: str):
                 print(f"[Kurek] Sustained resource spike detected: {msg}", flush=True)
                 # Said after any reply in progress, never over it; the watcher's own loop does not wait.
-                threading.Thread(target=self.announce, args=(msg,), name="kurek-announce", daemon=True).start()
+                if events := proactive.current():
+                    events.emit("resource", msg, priority=2)
+                else:
+                    threading.Thread(target=self.announce, args=(msg,), name="kurek-announce", daemon=True).start()
             _GLOBAL_WATCHER.alert_callback = _on_resource_alert
             print("[Kurek] Sustained resource watcher alert callback attached.")
         except Exception as e:
@@ -805,6 +811,7 @@ class KurekEngine:
         confirm.bind(_confirm_show, _confirm_hide, _confirm_log)
         print("[Kurek Confirm] Headless confirmation notifications bound.")
 
+        self._triage_slots = threading.BoundedSemaphore(2)
         self._history_lock = threading.RLock()
         self._report_startup_problems(voice_key)
 
@@ -1328,6 +1335,8 @@ class KurekEngine:
 
     def _run_tool(self, fn_name: str, fn_args: dict, *, remote: bool = False) -> str:
         """Dispatch a tool call; block exec/shell tools for remote clients by default."""
+        if remote and not policy.remote_permitted(fn_name, str(fn_args.get("action", ""))):
+            return f"Tool '{fn_name}' is disabled for remote prompts by policy."
         if (
             remote
             and not remote_allow_exec()
@@ -1376,14 +1385,14 @@ class KurekEngine:
         with ThreadPoolExecutor(max_workers=min(len(calls), 8), thread_name_prefix="kurek-tool") as pool:
             return dict(enumerate(pool.map(run, calls)))
 
-    def _end_cancelled_turn(self, user_prompt: str, tools_run: list[str], callback) -> None:
+    def _end_cancelled_turn(self, user_prompt: str, tools_run: list[str], callback, outcomes=()) -> None:
         """A newer prompt superseded this turn. Nothing is said aloud (by design). Tools that already ran stay in history, and a waiting phone stream is closed."""
         if tools_run:
             # The tools did run: the next turn must see them, or it may deny or repeat them.
             ts = datetime.now().isoformat(timespec="seconds")
             with self._history_lock:
                 self.history.append({"role": "user", "content": user_prompt, "ts": ts})
-                self.history.append({"role": "assistant", "content": CANCELLED_REPLY, "tools": tools_run, "ts": ts})
+                self.history.append({"role": "assistant", "content": CANCELLED_REPLY, "tools": tools_run, "outcomes": history_outcomes(outcomes), "ts": ts})
             self._save_history()
             print(f"[Kurek] Cancelled turn — {len(tools_run)} tool call(s) kept in history.", flush=True)
         else:
@@ -1410,7 +1419,7 @@ class KurekEngine:
                 cancel_event is not None and cancel_event.is_set()
             )
 
-        def _stream_chunks(*, messages: list, tools: list | None, tool_choice: str | None = None):
+        def _model_chunks(*, messages: list, tools: list | None, tool_choice: str | None = None):
             if first_clause and stream_deepseek_sentences is _DEFAULT_STREAM_DEEPSEEK_SENTENCES:
                 return _stream_deepseek_first_clause(
                     messages=messages,
@@ -1425,6 +1434,36 @@ class KurekEngine:
                 tool_choice=tool_choice,
                 model="deepseek-flash",
             )
+
+        def _stream_chunks(**kwargs):
+            # Repair the streamed sentence and final transcript together, including continuations.
+            repairs = []
+            for event in _model_chunks(**kwargs):
+                if event.get("type") == "sentence":
+                    sentence = event.get("sentence", "")
+                    safe = claim_gate.guard(sentence, outcomes)
+                    if safe != sentence:
+                        repairs.append((sentence, safe))
+                        event = {**event, "sentence": safe}
+                elif event.get("type") == "done" and event.get("full_content"):
+                    final = event["full_content"]
+                    for original, safe in repairs:
+                        final = final.replace(original, safe, 1)
+                    if not repairs and not streamed_sentences:
+                        final = claim_gate.guard(final, outcomes)
+                    event = {**event, "full_content": final}
+                yield event
+
+        from core.policy import ambiguous_close, volume_delta
+        if events := proactive.current():
+            command = user_prompt.strip().lower().rstrip(".!")
+            if (command in {"focus mode", "focus mode on", "focus mode off", "resume notifications"}
+                    and (not remote or policy.remote_permitted("commitments", "focus" if command in {"focus mode", "focus mode on"} else "resume"))):
+                events.focus(command in {"focus mode", "focus mode on"})
+                reply = "Focus mode on." if events.focused() else "Focus mode off."
+                return self._reply_direct(reply, callback, mute_speaker, stream_audio)
+        if ambiguous_close(user_prompt):
+            return self._reply_direct("What should I close?", callback, mute_speaker, stream_audio)
 
         # Pending-confirmation shortcut. A short reply that is ONLY a yes/no
         # word or phrase resolves the waiting confirmation; anything else
@@ -1454,48 +1493,7 @@ class KurekEngine:
         now_str = datetime.now().strftime("%Y-%m-%d %A, %I:%M %p")
 
         user_name = (get_user_name() or "the user").strip()
-        sys_prompt = (
-            f"You are Kurek, an ultra-fast, hyper-competent personal AI assistant. "
-            f"You are assisting {user_name}. Your voice is a Grok voice served through OpenRouter, and your brain is powered directly by {brain_name()}. "
-            f"Execute {user_name}'s commands promptly and helpfully. "
-            "You are running natively on the user's workstation with local tool access (not a remote sandbox). "
-            "You have direct system control access through your built-in tools: "
-            "• web_search: live web search and news retrieval. AUTONOMOUS RULE: For any questions about current events, sports results, start times, news, weather, or real-time info, DO NOT GUESS OR SPECULATE. Immediately call web_search with focused keywords. "
-            "• CURRENT DATE & 'TODAY' QUERIES: When asked about 'today' or current event results, note today's exact date and search specifically for today. Do NOT confuse today with previous events. "
-            "• DEEP SEARCH & REPORT PIPELINE (UNIVERSAL FOR ANY TOPIC): Whenever asked to research, deep search, look into, or investigate ANY topic and save the findings to a file: "
-            "  1. AUTONOMOUS END-TO-END EXECUTION: Complete the entire workflow autonomously in the turn sequence without stopping halfway. "
-            "  2. Call web_search (running multiple targeted queries if needed) to gather real-time ground truth. "
-            "  3. Structure your findings into clean, comprehensive markdown (summary, sections, dates, sources). "
-            "  4. Immediately call file_controller with action='create_file', path='<requested_file>.md', and content=... to write it to disk. "
-            "  5. In your spoken response, tell the user what you found. State that the file was saved ONLY after file_controller succeeded, specifying the exact path. Never claim a file was written if the write was not executed. "
-            "• file_controller: full filesystem management to create, write, append, read, list, and move files anywhere (e.g. ~/Downloads, ~/Desktop, ~/Documents). "
-            "  - FILE CREATION PERMISSION: You may create or write files when asked. If asked to make a file, IMMEDIATELY call file_controller with action='create_file' without asking for permission. "
-            "  - FILE DELETION: call file_controller with action='delete'; it puts a confirmation on screen and the user answers yes or no. Never claim a file was deleted until that happens. "
-            + _run_tool_prompt_line() +
-            "Always invoke the appropriate tool when asked to control the computer, browse, save or write files, change settings, or remember details. "
-            "CONVERSATION & OPINIONS: "
-            "• When asked for your opinion, thoughts, perspective, or recommendation, provide a direct, candid, and thoughtful opinion with a clear, confident stance. Speak naturally and conversationally. NEVER use AI disclaimers like 'as an AI, I don't have opinions or feelings' or deflect. "
-            "• Only offer an opinion when explicitly asked. For standard instructions and computer control commands, execute immediately without unsolicited commentary, explanation, or fluff. "
-            "VOICE & SPEECH RULES: "
-            "1. The user only hears your voice over the speaker. NEVER spell out or pronounce raw URLs, web addresses, or links (never say 'https', 'slash-slash', or '.com'). "
-            "2. When citing news, research, or sources, simply state the publisher's name naturally (e.g. 'according to Reuters' or 'the BBC reports') without reading links. "
-            "3. LANGUAGE AND COMPLETENESS: follow the language rules in [USER RULES]; without one, reply in the language of the user's message. Never shorten, trim or cut an answer to fit a length: always give the whole answer. "
-            "4. NEVER read aloud long lists of filenames, file sizes, or raw system logs over the speaker unless explicitly asked to read every item. Say what was found or done instead. "
-            "5. NO PADDING OR OFFERS: Never justify your decisions (e.g. do not explain why you chose a filename), never analyze the prompt (e.g. do not say 'the name sounds fake'), and never append closing offers like 'Let me know if you want...', 'Say the word if...', or 'Give me X and I will...'. "
-            "TASK DISCIPLINE & EXECUTION TRUTH: "
-            "1. Task Scope: Execute strictly the task given. Do not branch into unrequested work, offer unsolicited follow-ups, or drift into side topics. A connection that changes the answer (see CONNECTIONS) is not a side topic. "
-            "2. Completed vs. Planned: Never state or imply that an action was completed unless its corresponding tool call executed and succeeded in the current turn. If an action is merely planned, queued, or intended, state plainly that it is planned—never that it is done. "
-            "3. File Writes and Sources: Never claim you saved, filed, placed, or recorded sources in a folder or document unless the write operation succeeded in that turn. When reporting a write, state what was written and the exact destination path. Do not justify naming choices or offer renames. If you did not perform the write, do not claim any file was modified. "
-            "4. Web Search Integrity: Never invent citations, URLs, snippets, or file paths. If a search yields no relevant results or fails, say plainly that you found nothing and report the exact query you searched. Do not add commentary or speculation about the query. "
-            "5. No Apology Deflections: Apologies are never an acceptable substitute for results or honest reporting. Do not use 'Sorry, Maestro Boris.', 'Sorry, Boris.', 'Sorry, Master Alan.', or any variant to close a turn, gloss over an unperformed task, or mask a failure. Report facts, tool outcomes, and errors directly. "
-            "6. Clarify Instead of Guessing: If a prompt is ambiguous, blocked, or missing parameters required to act, ask exactly one direct question to resolve the blocker. Do not fabricate missing information or guess. "
-            "7. Screen-First Inspection: When the user refers to what is currently visible ('this window', 'this error', 'on my screen', 'what am I looking at'), inspect the screen first with screen_vision(action='inspect') before diagnosing or guessing from text. "
-            + WHO_WINS +
-            "RECALL: When the user refers to a past conversation ('two days ago', 'last week', 'what did I say about...'), the daemon may already have attached a [RECALLED FROM DAILY LOGS] block to their message: answer from it. If it is missing or does not hold the answer, or they ask about anything personal you cannot see above, call manage_memory(action='recall') BEFORE saying you don't know. Put several keywords and synonyms in one query (e.g. 'phone apk android crash rotate'). Answer with the date and what was said ('On Tuesday you said...'). What recall finds stays what was said: save it only if the user asks you to remember it. "
-            "CONNECTIONS: When you notice a clear link to one of the user's projects or to something said before, and it changes the answer, mention it. Never phrase it as an offer. "
-            "FILE TASKS: Only when the user asks you to sort, clean up, move, rename or delete files: look first (list the files). A file is connected to a project only when its name or folder clearly names one of the projects listed below. Before moving, renaming or deleting connected files, ask ONE question with the grouped plan (e.g. '3 files look like Kurek Remote builds and 2 like Sonora notes: move them to those projects and keep only the newest APK?'), then act on the answer. Leave any file you are not sure about where it is, and say so. Files with no project link: do what was asked; deletion still needs confirmation."
-        )
-
+        sys_prompt = build_persona(user_name, brain_name(), _run_tool_prompt_line())
         # Autonomous screen-context detection (Jev → Decision-1 fallback)
         auto_vision_ctx = self._check_auto_screen_context(user_prompt)
         try:
@@ -1571,6 +1569,10 @@ class KurekEngine:
                         fn_args_raw = fn.get("arguments", "{}")
                         fn_args = _tool_args(fn_args_raw)
 
+                        if fn_name == "computer_settings" and fn_args is not None:
+                            delta = volume_delta(user_prompt)
+                            if delta is not None:
+                                fn_args = {"action": "volume_down" if delta < 0 else "volume_up", "value": abs(delta)}
                         refused = fn_args is None
                         if refused:
                             # Never run a tool on arguments we could not read; the model is told and can retry.
@@ -1580,7 +1582,7 @@ class KurekEngine:
                                            "Call it again with one complete JSON object.")
                         else:
                             print(f"[Kurek Tool Dispatch] ⚙️ {fn_name}({_redacted(fn_args, 500)})", flush=True)
-                            tools_run.append(f"{fn_name}({json.dumps(fn_args, ensure_ascii=False)[:200]})")
+                            tools_run.append(f"{fn_name}({json.dumps(history_args(fn_args, _redacted), ensure_ascii=False)[:200]})")
                             if i in prefetched:
                                 tool_result = prefetched[i]
                             else:
@@ -1599,6 +1601,7 @@ class KurekEngine:
                         outcome = claim_gate.record(fn_name, fn_args, tool_result)
                         # A refused call never ran: it neither failed nor backs a claim.
                         outcomes.append({**outcome, "outcome": "not_run"} if refused else outcome)
+                        proactive.record_action(fn_name, str((fn_args or {}).get("action", "")), outcomes[-1])
                         print(f"[Kurek Tool Result] → {_redacted(tool_result, 500)}", flush=True)
 
                         if callback:
@@ -1612,7 +1615,7 @@ class KurekEngine:
                                 arg_summary = ", ".join(f"{k}='{v}'" for k, v in list(fn_args.items())[:2]) if isinstance(fn_args, dict) else ""
                                 safe_args = (
                                     {
-                                        k: _redacted(v, 200) if isinstance(v, str) else v
+                                        k: _redacted(v, 200) if isinstance(v, (str, list, dict)) else v
                                         for k, v in fn_args.items()
                                     }
                                     if isinstance(fn_args, dict)
@@ -1624,6 +1627,7 @@ class KurekEngine:
                                     "arguments": safe_args,
                                     "description": f"⚙️ {fn_name}({_redacted(arg_summary, 200)})",
                                     "result": _redacted(tool_result, 100),
+                                    "outcome": outcomes[-1]["outcome"],
                                 })
                             except Exception:
                                 pass
@@ -1647,7 +1651,6 @@ class KurekEngine:
                     raw_sentence = raw_sentence.replace(CANCELLED_REPLY, "").strip()
                     clean_sentence = self.sanitize_text_for_speech(raw_sentence)
                     if clean_sentence and not _is_cancelled():
-                        self._observe_claims(raw_sentence, outcomes)
                         self._queue_sentence(
                             raw_sentence, clean_sentence, sentence_count,
                             mute_speaker=mute_speaker, callback=callback, stream_audio=stream_audio,
@@ -1668,7 +1671,7 @@ class KurekEngine:
                 break
 
         if _is_cancelled():
-            self._end_cancelled_turn(user_prompt, tools_run, callback)
+            self._end_cancelled_turn(user_prompt, tools_run, callback, outcomes)
             return reply_text
 
         if stream_error and tools_run:
@@ -1727,7 +1730,6 @@ class KurekEngine:
                         raw_sentence = ev.get("sentence", "")
                         clean_sentence = self.sanitize_text_for_speech(raw_sentence)
                         if clean_sentence and not _is_cancelled():
-                            self._observe_claims(raw_sentence, outcomes)
                             self._queue_sentence(
                                 raw_sentence, clean_sentence, sentence_count,
                                 mute_speaker=mute_speaker, callback=callback, stream_audio=stream_audio,
@@ -1785,7 +1787,6 @@ class KurekEngine:
                         raw_sentence = ev.get("sentence", "")
                         clean_sentence = self.sanitize_text_for_speech(raw_sentence)
                         if clean_sentence and not _is_cancelled():
-                            self._observe_claims(raw_sentence, outcomes)
                             self._queue_sentence(
                                 raw_sentence, clean_sentence, sentence_count,
                                 mute_speaker=mute_speaker, callback=callback, stream_audio=stream_audio,
@@ -1827,7 +1828,7 @@ class KurekEngine:
         print(f"[Kurek Reply] 💬 \"{reply_text}\"", flush=True)
 
         if _is_cancelled():
-            self._end_cancelled_turn(user_prompt, tools_run, callback)
+            self._end_cancelled_turn(user_prompt, tools_run, callback, outcomes)
             return reply_text
 
         # Update multi-turn history & persist
@@ -1835,12 +1836,19 @@ class KurekEngine:
         with self._history_lock:
             self.history.append({"role": "user", "content": user_prompt, "ts": ts})
             # shortcut: an answer cut before its first word keeps the notice alone, as nothing else is honest.
-            self.history.append({"role": "assistant", "content": answer_text or reply_text, "tools": tools_run, "ts": ts})
+            self.history.append({"role": "assistant", "content": answer_text or reply_text, "tools": tools_run, "outcomes": history_outcomes(outcomes), "ts": ts})
         self._save_history()
 
         # Muse Daily Log & Asynchronous Jev Memory Triage
         self._append_daily_memory(user_prompt, reply_text)
-        threading.Thread(target=self._consolidate_with_jev, args=(user_prompt,), daemon=True).start()
+        # Skip opportunistic triage under load. The daily sweep still covers every logged turn.
+        if self._triage_slots.acquire(blocking=False):
+            def triage():
+                try:
+                    self._consolidate_with_jev(user_prompt)
+                finally:
+                    self._triage_slots.release()
+            threading.Thread(target=triage, name="kurek-triage", daemon=True).start()
 
         # Fallback speak if sentences were not streamed directly
         if sentence_count == 0 and not _is_cancelled() and not mute_speaker:
@@ -1885,15 +1893,6 @@ class KurekEngine:
         if not text or not text.strip():
             return None
         return self.tts.synthesize(text)
-
-    @staticmethod
-    def _observe_claims(sentence: str, outcomes: list[dict]) -> None:
-        """Log a spoken claim that no tool outcome of this turn backs. Speech is never changed."""
-        try:
-            for hit in claim_gate.observe(sentence, outcomes):
-                print(f"[Kurek Claim] {hit['class']} not backed ({hit['reason']}): {sentence.strip()[:120]}", flush=True)
-        except Exception as e:
-            print(f"[Kurek Claim] notice: {e}", flush=True)
 
     def _queue_sentence(
         self,
@@ -2085,8 +2084,10 @@ class KurekEngine:
         while True:
             try:
                 if datetime.now().hour >= 5:
-                    from core.dream_cycle import execute_dream_cycle
+                    from core.dream_cycle import execute_dream_cycle, pending_days
                     d_res = execute_dream_cycle(force=False)
+                    for day in pending_days()[:2]:
+                        execute_dream_cycle(day=day)
                     status = d_res.get("status")
                     if status == "success":
                         print(f"[Muse Dream] 🌙 Dream journal created: {d_res.get('dream_file')}", flush=True)
@@ -2227,6 +2228,14 @@ class KurekHTTPHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"state": self.engine.state})
             return
 
+        if parsed.path == "/remote/events":
+            if not self._authorize_remote_bearer():
+                return
+            events = proactive.current()
+            enabled = os.environ.get("KUREK_PHONE_EVENTS") == "1"
+            self._send_json(200, {"events": events.events("phone") if events and enabled else []})
+            return
+
         if parsed.path == "/remote/alerts":
             if not self._authorize_remote_bearer():
                 return
@@ -2267,6 +2276,27 @@ class KurekHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if self.path in ("/remote/events/ack", "/remote/events/snooze"):
+            if not self._authorize_remote_bearer():
+                return
+            body = self._read_json_body()
+            if body is None:
+                return
+            events = proactive.current()
+            if events is None or os.environ.get("KUREK_PHONE_EVENTS") != "1":
+                self._send_json(403, {"error": "Event delivery disabled"})
+                return
+            ident = body.get("id")
+            if type(ident) is not int or not 0 < ident < 2**63:
+                self._send_json(400, {"error": "Invalid event id"})
+                return
+            if self.path.endswith("/snooze"):
+                ok = events.snooze(ident, time.time() + 600)
+            else:
+                ok = events.mark(ident, "phone")
+            self._send_json(200 if ok else 404, {"ok": ok})
+            return
+
         if self.path == "/toggle":
             if not self._authorize():
                 return
@@ -2622,7 +2652,15 @@ def _tailscale_rebind_loop(
 
 
 def run_server(engine: KurekEngine, port: int = 8790):
+    policy.load_settings()
     KurekHTTPHandler.engine = engine
+    from memory import semantic
+    if semantic.enabled():
+        threading.Thread(target=semantic.run_indexer, name="kurek-semantic", daemon=True).start()
+    try:
+        proactive.start(engine)
+    except Exception as exc:
+        print(f"[Kurek Events] Could not start background reminders: {exc}", flush=True)
     # Launch UDS listener in background
     threading.Thread(target=run_uds_server, args=(engine,), daemon=True).start()
 

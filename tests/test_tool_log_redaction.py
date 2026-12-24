@@ -28,7 +28,8 @@ def test_serial_tool_lines_are_redacted_and_cut(monkeypatch, tmp_path, capsys):
     assert len(tool["result"]) <= 101
     tool_msg = next(m for m in calls[1]["messages"] if m["role"] == "tool")
     assert tool_msg["content"] == RESULT  # the model gets the whole result
-    assert KEY in engine.history[-1]["tools"][0]  # history the model reads back is unchanged
+    assert KEY not in json.dumps(engine.history[-1])
+    assert engine.history[-1]["outcomes"][0]["tool"] == "file_controller"
 
 
 def test_refused_arguments_line_is_redacted(monkeypatch, tmp_path, capsys):

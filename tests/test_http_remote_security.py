@@ -447,3 +447,35 @@ def test_no_hardcoded_remote_secrets_in_tracked_files() -> None:
             if needle in data:
                 hits.append(f"{rel} contains {needle!r}")
     assert hits == [], "hardcoded remote secrets found:\n" + "\n".join(hits)
+
+
+def test_remote_events_require_token_and_retry_until_delivered(monkeypatch, tmp_path, http_server_factory):
+    from core import proactive
+    queue = proactive.Coordinator(tmp_path / "events.db")
+    monkeypatch.setattr(proactive, "_runtime", queue)
+    monkeypatch.setenv("KUREK_REMOTE_TOKEN", STRONG_TOKEN)
+    port = http_server_factory(_make_engine(), force_remote=True)
+    queue.emit("reminder", "Test the build")
+
+    def request(endpoint="", body=None, token=STRONG_TOKEN):
+        conn = HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+            conn.request("GET" if body is None else "POST", "/remote/events" + endpoint,
+                         body=None if body is None else json.dumps(body), headers=headers)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read())
+        finally:
+            conn.close()
+
+    assert request(token="")[0] == 401
+    assert request() == (200, {"events": []})
+    monkeypatch.setenv("KUREK_PHONE_EVENTS", "1")
+    event, = request()[1]["events"]
+    body = {"id": event["id"]}
+    assert request("/ack", body, token="wrong")[0] == 401
+    assert request("/ack", {"id": -1})[0] == 400
+    assert request()[1]["events"] == [event]
+    assert request("/ack", body) == (200, {"ok": True})
+    assert request() == (200, {"events": []})
+    assert queue.events("speech") == [event]

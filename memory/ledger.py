@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS ledger (
     source     TEXT NOT NULL CHECK (length(trim(source)) > 0),
     supersedes INTEGER REFERENCES ledger(id)
 );
+CREATE TABLE IF NOT EXISTS memory_metadata (
+    memory_id INTEGER PRIMARY KEY REFERENCES ledger(id),
+    project TEXT, expires REAL, importance INTEGER NOT NULL DEFAULT 0
+);
 CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger
 BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS ledger_no_delete BEFORE DELETE ON ledger
@@ -78,7 +82,8 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
 
 def append(kind: str, text: str, source: str, *, key: str | None = None,
            heard: str | None = None, supersedes: int | None = None,
-           db_path: Path | None = None) -> int:
+           db_path: Path | None = None, project: str | None = None,
+           expires: float | None = None, importance: int = 0) -> int:
     """Add a row and return its id.
 
     A row with the same key as an active one supersedes it unless `supersedes` names
@@ -88,6 +93,12 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
     if not text or not source:
         raise LedgerError("text and source are both required")
     key = " ".join(key.split()).casefold() if key and key.strip() else None
+
+    if importance not in (0, 1, 2):
+        raise LedgerError("invalid importance")
+    if project:
+        key = f"{project.casefold()}/{key}" if key else None
+        text = f"[{project}] {text}"
 
     with _lock:
         conn = _connect(db_path)
@@ -109,6 +120,14 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
             # Same text already active (retract rows hold a reason, not a memory: never a match).
             dup = conn.execute(f"SELECT id FROM ({_ACTIVE}) WHERE text = ? AND kind != 'retract'",
                                (text,)).fetchone()
+            if dup and target == dup["id"]:
+                meta = conn.execute(
+                    "SELECT expires,importance FROM memory_metadata WHERE memory_id=?", (target,)
+                ).fetchone()
+                if meta and (meta["expires"] != expires or meta["importance"] != importance):
+                    dup = None
+                elif not meta and (expires is not None or importance):
+                    dup = None
             if dup:
                 if target is not None and target != dup["id"]:
                     # The correction must still land: retire the replaced row, keep the existing text.
@@ -129,6 +148,8 @@ def append(kind: str, text: str, source: str, *, key: str | None = None,
             rowid = cur.lastrowid
             if rowid is None:
                 raise RuntimeError("ledger insert returned no row id")
+            if project or expires or importance:
+                conn.execute("INSERT INTO memory_metadata VALUES (?,?,?,?)", (rowid, project, expires, importance))
             conn.execute("COMMIT")
             return rowid
         except BaseException:
@@ -214,11 +235,26 @@ def outside_correction_ts(db_path: Path | None = None) -> str:
     return next((r["ts"] for r in rows if not r["source"].startswith(_CHAT_SOURCES)), "")
 
 
-def prompt_block(limit: int, db_path: Path | None = None) -> str:
+def relevant(db_path: Path | None = None, *, project: str | None = None, all_projects: bool = False) -> list[sqlite3.Row]:
+    """Apply scope and lifetime at read time. Keep the audit view in active() unchanged."""
+    with _lock:
+        conn = _connect(db_path)
+        try:
+            return conn.execute(
+                f"""SELECT l.* FROM ({_ACTIVE}) l LEFT JOIN memory_metadata m ON l.id=m.memory_id
+                WHERE (m.expires IS NULL OR m.expires>?) AND (? OR m.project IS NULL OR m.project=?)
+                ORDER BY coalesce(m.importance,0), l.id""",
+                (datetime.now().timestamp(), all_projects, project),
+            ).fetchall()
+        finally:
+            conn.close()
+
+
+def prompt_block(limit: int, db_path: Path | None = None, *, project: str | None = None) -> str:
     """The learned-memory section of the system prompt, or "" when empty.
 
     Over `limit` the oldest rows are left out, with a warning once per row count."""
-    rows = [r for r in active(db_path) if r["kind"] != "retract"]
+    rows = [r for r in relevant(db_path, project=project) if r["kind"] != "retract"]
     if not rows:
         return ""
     lines = [f"- [#{r['id']}] ({r['kind']}, {r['ts'][:10]}, {origin(r['source'])}) {r['text']}" for r in rows]
@@ -232,3 +268,23 @@ def prompt_block(limit: int, db_path: Path | None = None) -> str:
     hidden = len(lines) - kept
     note = [f"- ({hidden} older entries are not shown here; call manage_memory recall to find them.)"] if hidden else []
     return PROMPT_HEADER + "\n" + "\n".join(note + lines[-kept:])
+
+
+def retired(db_path: Path | None = None) -> list[sqlite3.Row]:
+    """Superseded values, excluding duplicates still present under an active id."""
+    with _lock:
+        conn = _connect(db_path)
+        try:
+            return conn.execute(
+                f"""SELECT l.key,l.text,l.heard FROM ledger l
+                    JOIN ledger n ON n.supersedes=l.id
+                    WHERE l.kind!='retract' AND l.text NOT IN
+                    (SELECT text FROM ({_ACTIVE}) WHERE kind!='retract')
+                    UNION SELECT l.key,l.text,l.heard FROM ledger l
+                    JOIN memory_metadata m ON l.id=m.memory_id WHERE m.expires<=?
+                    AND NOT EXISTS (SELECT 1 FROM ({_ACTIVE}) a LEFT JOIN memory_metadata x ON a.id=x.memory_id
+                                    WHERE a.text=l.text AND (x.expires IS NULL OR x.expires>?))""",
+                (datetime.now().timestamp(), datetime.now().timestamp())
+            ).fetchall()
+        finally:
+            conn.close()

@@ -66,9 +66,8 @@ def test_close_tab_uses_ctrl_w_and_close_window_uses_killactive(monkeypatch):
     monkeypatch.setattr(computer_settings, "_OS", "Linux")
     monkeypatch.setattr(computer_settings, "_is_hyprland", lambda: True)
     monkeypatch.setattr(computer_settings.subprocess, "run", run)
-    monkeypatch.setattr(
-        computer_settings.pyautogui, "hotkey", lambda *k: keys.append(k)
-    )
+    from types import SimpleNamespace
+    monkeypatch.setattr(computer_settings, "pyautogui", SimpleNamespace(hotkey=lambda *k: keys.append(k)))
     computer_settings.close_tab()
     assert keys == [("ctrl", "w")] and run.calls == []
     computer_settings.close_window()
@@ -76,7 +75,7 @@ def test_close_tab_uses_ctrl_w_and_close_window_uses_killactive(monkeypatch):
 
 
 @pytest.mark.parametrize("phrase,action", [
-    ("close this", "close_tab"),
+    ("close this", ""),
     ("close the tab", "close_tab"),
     ("close this window", "close_window"),
     ("close the window", "close_window"),
@@ -304,7 +303,7 @@ def no_keys(monkeypatch):
     return keys, run
 
 
-@pytest.mark.parametrize("phrase", ["close it", "Close it.", " close it ", "close it!"])
+@pytest.mark.parametrize("phrase", ["close this", "close it", "Close it.", " close it ", "close it!"])
 def test_bare_close_it_asks_what_to_close_and_sends_nothing(no_keys, phrase):
     keys, run = no_keys
     assert computer_settings.computer_settings({"description": phrase}) == _ASK_CLOSE
@@ -312,7 +311,7 @@ def test_bare_close_it_asks_what_to_close_and_sends_nothing(no_keys, phrase):
     assert computer_settings._detect_action(phrase)["action"] not in ("close_tab", "close_window")
 
 
-@pytest.mark.parametrize("phrase", ["close tab", "close this"])
+@pytest.mark.parametrize("phrase", ["close tab", "close this tab"])
 def test_close_tab_phrases_still_resolve(phrase):
     assert computer_settings._detect_action(phrase)["action"] == "close_tab"
 

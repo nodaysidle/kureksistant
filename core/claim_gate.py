@@ -1,14 +1,15 @@
 """core/claim_gate.py — does a spoken "done" match what the tools actually did?
 
-Observe-only. The daemon records each tool outcome of the turn, and every
+The default guard corrects explicit, unsupported action claims. The daemon records each tool outcome of the turn, and every
 sentence is checked just before it is queued for speech. A first-person claim
 of a deletion, a send or a creation that no tool outcome backs is logged to a
-JSONL file. Nothing spoken is ever changed here: the log is how the trigger
-table is tuned before anything is allowed to rewrite or block speech.
+JSONL file. Observe mode retains the original response.
 
 English only: speech input and replies are English (rules.toml `english-only`).
 """
 from __future__ import annotations
+
+from core.tool_result import Status, ToolResult, command_status
 
 import json
 import os
@@ -19,8 +20,7 @@ from pathlib import Path
 
 LOG_PATH = Path.home() / ".local" / "share" / "kurek" / "claim-violations.jsonl"
 
-# shortcut: outcomes are read from the result text because tools return plain
-# strings; replace with a structured result once the log shows misclassifications.
+# Legacy adapters return plain strings. Native ToolResult.status is authoritative.
 _PENDING = re.compile(r"CONFIRMATION_PENDING|confirmation waiting", re.I)
 _FAILED = re.compile(
     r"^(error|access denied|refused|protected directory|file not found|could not|i cannot"
@@ -63,9 +63,16 @@ _YOU_BEFORE = re.compile(r"\byou(?:'ve|'d)?(?:\s+(?:already|just|have|had))*\s*$
 _NEGATION = re.compile(r"\b(not|never|nothing|unable|cannot|failed)\b|n't\b", re.I)
 
 
-def classify(result: object) -> str:
-    """ok | failed | timed_out | pending_confirmation, from a tool's result text."""
+def classify(result: object) -> Status:
+    """Prefer machine status over the compatibility parser for legacy actions."""
+    if isinstance(result, ToolResult):
+        return result.status
     text = str(result or "").strip()
+    if status := command_status(text):
+        return status
+    if text.lower().startswith(("nothing was ", "please provide", "please specify", "say which memory",
+                                "unknown action", "not done:", "file controller error")):
+        return "failed"
     if text.startswith("TIMED OUT"):
         return "timed_out"
     if _PENDING.search(text):
@@ -77,7 +84,8 @@ def classify(result: object) -> str:
 
 def record(tool: str, args: object, result: object) -> dict[str, Any]:
     """One ledger entry for the turn."""
-    return {"tool": tool, "args": args if isinstance(args, dict) else {}, "outcome": classify(result)}
+    return {"tool": tool, "args": args if isinstance(args, dict) else {}, "outcome": classify(result),
+            "verified": getattr(result, "verified", False)}
 
 
 def _binds(claim: str, entry: dict[str, Any]) -> bool:
@@ -107,10 +115,10 @@ def evaluate(sentence: str, ledger: list[dict[str, Any]]) -> list[dict[str, Any]
         if _HEDGE.search(before) or _NEGATION.search(before):
             continue
         bound = [e for e in ledger if _binds(claim, e)]
-        if any(e["outcome"] == "ok" for e in bound):
+        if bound and all(e["outcome"] == "ok" for e in bound):
             continue
         # A delete is parked behind the on-screen confirmation, so "ok" never happens in-turn.
-        reason = bound[-1]["outcome"] if bound else "no_tool_call"
+        reason = next((e["outcome"] for e in reversed(bound) if e["outcome"] != "ok"), "no_tool_call")
         hits.append({"class": claim, "reason": reason})
     return hits
 
@@ -140,3 +148,27 @@ def observe(sentence: str, ledger: list[dict[str, Any]]) -> list[dict[str, Any]]
             "ledger": [{"tool": e["tool"], "outcome": e["outcome"]} for e in ledger],
         }, ensure_ascii=False))
     return hits
+
+
+def guard(sentence: str, records: list[dict[str, Any]]) -> str:
+    """Keep general discussion intact. Intervene only on explicit completion language."""
+    mode = os.environ.get("KUREK_CLAIM_GATE", "guard").lower()
+    if mode == "off":
+        return sentence
+    try:
+        hits = observe(sentence, records)
+    except OSError:
+        hits = evaluate(sentence, records)
+    if mode == "observe" or not hits:
+        return sentence
+    if not re.match(r"^(?:(?:done|yes)[,.!]?\s+)?(?:i(?:'ve| have)?\s+)?(?:just\s+)?"
+                    r"(?:sent|deleted|saved|wrote|created|removed|emailed|trashed|messaged|texted)\b"
+                    r"|^(?:the )?message sent\b", sentence.strip(), re.I):
+        return sentence
+    reason = hits[0]["reason"]
+    return {
+        "pending_confirmation": "That action is waiting for your confirmation.",
+        "failed": "That action failed.",
+        "timed_out": "That action timed out. Its outcome is unknown.",
+        "partial": "I attempted that action, but I couldn't verify completion.",
+    }.get(reason, "I couldn't verify that action.")

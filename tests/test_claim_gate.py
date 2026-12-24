@@ -124,6 +124,7 @@ def _delete_turn(monkeypatch, tmp_path, final_sentence: str):
 
 
 def test_false_deleted_claim_is_logged_but_still_spoken(monkeypatch, tmp_path):
+    monkeypatch.setenv("KUREK_CLAIM_GATE", "observe")
     engine, reply = _delete_turn(monkeypatch, tmp_path, "Deleted a.txt.")
     assert reply == "Deleted a.txt." and "Deleted a.txt." in engine.tts.spoken
     rows = [json.loads(r) for r in Path(claim_gate.os.environ["KUREK_CLAIM_LOG"]).read_text().splitlines()]
@@ -141,6 +142,7 @@ def test_gate_failure_never_stops_speech(monkeypatch, tmp_path):
         raise OSError("disk full")
 
     monkeypatch.setattr(claim_gate, "observe", boom)
+    monkeypatch.setenv("KUREK_CLAIM_GATE", "observe")
     engine, reply = _delete_turn(monkeypatch, tmp_path, "Deleted a.txt.")
     assert reply == "Deleted a.txt." and "Deleted a.txt." in engine.tts.spoken
 
@@ -154,3 +156,11 @@ def test_pending_confirmation_marker_matches_what_confirm_returns(monkeypatch):
     finally:
         confirm.bind(None, None)
         confirm._pending = None
+
+
+def test_pending_claim_repaired_in_speech_and_history(monkeypatch, tmp_path):
+    engine, reply = _delete_turn(monkeypatch, tmp_path, "Deleted a.txt.")
+    assert "waiting for your confirmation" in reply
+    assert reply == engine.history[-1]["content"]
+    assert reply in engine.tts.spoken
+    assert engine.history[-1]["outcomes"][0]["outcome"] == "pending_confirmation"

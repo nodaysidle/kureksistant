@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # Backticked repo paths: contain a slash or end in a known file suffix; skip ~, $VARS, globs and placeholders.
 _PATH = re.compile(r"`([A-Za-z0-9_.][\w./-]*(?:/|\.(?:md|py|sh|toml|json|yml|yaml)))`")
-LAZY = {"docs/adr/"}  # documented as created lazily
+LAZY = {"docs/adr/", ".trail/cache/", ".trail/cache/INDEX.md"}  # documented as created lazily
 
 
 def _named_paths(doc: Path) -> set[str]:
