@@ -18,10 +18,12 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
+import wave
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -45,13 +47,54 @@ OCCLUDER_CLASSES: dict[int, str] = {
     15: "cat",
 }
 
+_VALID_VEHICLE_LABELS: frozenset[str] = frozenset(VEHICLE_CLASSES.values())
+_DEFAULT_ALERT_CLASSES: tuple[str, ...] = ("car", "truck", "bus")
+_VALID_OWNER_CAR_MODES: frozenset[str] = frozenset({"quiet", "normal", "ignore"})
+VISION_MODEL_FALLBACKS: tuple[str, ...] = (
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+)
+_VISION_TIMEOUT_MS = 12_000
+_REJECTION_LOG_INTERVAL_S = 15.0
+_SINK_VOL_LOCK = threading.Lock()
+
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "kurek" / "camera.json"
-DEFAULT_MODEL_PATH = Path.home() / ".local" / "share" / "kurek" / "models" / "yolov8n.onnx"
+DEFAULT_PREFERRED_MODEL = "yolo11s.onnx"
+DEFAULT_FALLBACK_MODEL = "yolov8n.onnx"
+DEFAULT_MODEL_PATH = Path.home() / ".local" / "share" / "kurek" / "models" / DEFAULT_FALLBACK_MODEL
 DEFAULT_SNAPSHOT_PATH = Path.home() / ".cache" / "kurek" / "camera_latest.jpg"
 DEFAULT_DOORCAM_DIR = Path.home() / "Downloads" / "KUREK" / "doorcam"
 ICON_PATH = Path.home() / ".local" / "share" / "icons" / "kurek.png"
 
 BBox = tuple[float, float, float, float]
+
+
+def resolve_model_path(
+    model_path: str | None = None,
+    model_name: str | None = None,
+    *,
+    models_dir: Path | None = None,
+) -> Path:
+    """Resolve YOLO ONNX path: explicit model_name > model_path > yolo11s.onnx > yolov8n.onnx."""
+    mdir = (
+        models_dir
+        if models_dir is not None
+        else (Path.home() / ".local" / "share" / "kurek" / "models")
+    )
+    raw_name = (model_name or "").strip()
+    if raw_name:
+        if "/" in raw_name or raw_name.startswith("~"):
+            return Path(raw_name).expanduser()
+        if not raw_name.endswith(".onnx"):
+            raw_name = f"{raw_name}.onnx"
+        return mdir / raw_name
+    raw_path = (model_path or "").strip()
+    if raw_path:
+        return Path(raw_path).expanduser()
+    preferred = mdir / DEFAULT_PREFERRED_MODEL
+    if preferred.exists():
+        return preferred
+    return mdir / DEFAULT_FALLBACK_MODEL
 
 
 @dataclass
@@ -61,14 +104,14 @@ class CameraConfig:
     rtsp_url: str = ""
     roi: BBox | None = (0.14, 0.15, 0.72, 0.88)
     poll_seconds: float = 2.0
-    confidence: float = 0.45
-    clear_confidence: float = 0.30
+    confidence: float = 0.42
+    clear_confidence: float = 0.25
     confirm_frames: int = 2
     clear_frames: int = 3
     cooldown_seconds: float = 60.0
     min_box_area: float = 0.04
     max_box_area: float = 0.90
-    min_full_area: float = 0.0
+    min_full_area: float = 0.04
     min_aspect_ratio: float = 0.45
     max_aspect_ratio: float = 3.5
     min_bottom_y: float = 0.0
@@ -83,10 +126,21 @@ class CameraConfig:
     entry_direction: str = "any"
     min_move_x: float = 0.015
     entry_x_max: float = 0.45
-    allow_stationary_entry: bool = False
+    allow_stationary_entry: bool = True
     vision_verify: bool = False
+    vision_models: list[str] = field(default_factory=lambda: list(VISION_MODEL_FALLBACKS))
+    owner_vehicles: list[str] = field(default_factory=list)
+    owner_vehicle_images: list[str] = field(default_factory=list)
+    owner_car_mode: str = "quiet"
+    alert_classes: list[str] = field(default_factory=lambda: list(_DEFAULT_ALERT_CLASSES))
     speak_on_pc: bool = True
-    model_path: str = str(DEFAULT_MODEL_PATH)
+    unknown_car_sound_enabled: bool = True
+    unknown_car_sound_path: str = ""
+    unknown_car_sound_volume: int = 145
+    unknown_car_min_sink_volume: int = 75
+    model_path: str = ""
+    model_name: str = ""
+    intra_op_threads: int = 4
     active_start: str | None = None
     active_end: str | None = None
     active_timezone: str = "Europe/Ljubljana"
@@ -212,11 +266,60 @@ def load_camera_config(path: Path | None = None) -> CameraConfig | None:
             if parsed is not None:
                 exclude_zones.append(parsed)
 
-    conf = float(raw.get("confidence", 0.45))
-    clear_conf = float(raw.get("clear_confidence", min(0.35, conf)))
+    conf = float(raw.get("confidence", 0.42))
+    clear_conf = float(raw.get("clear_confidence", min(0.25, conf)))
     entry_dir = str(raw.get("entry_direction", "any")).strip().lower()
     if entry_dir not in {"any", "left_to_right", "right_to_left"}:
         entry_dir = "any"
+
+    raw_alert_classes = raw.get("alert_classes")
+    alert_classes: list[str] = []
+    if isinstance(raw_alert_classes, list):
+        for item in raw_alert_classes:
+            cls_name = str(item).strip().lower()
+            if cls_name in _VALID_VEHICLE_LABELS and cls_name not in alert_classes:
+                alert_classes.append(cls_name)
+    if not alert_classes:
+        alert_classes = list(_DEFAULT_ALERT_CLASSES)
+
+    owner_vehicles: list[str] = []
+    raw_owner_vehicles = raw.get("owner_vehicles")
+    if isinstance(raw_owner_vehicles, list):
+        owner_vehicles = [str(v).strip() for v in raw_owner_vehicles if str(v).strip()]
+
+    owner_vehicle_images: list[str] = []
+    raw_owner_images = raw.get("owner_vehicle_images")
+    if isinstance(raw_owner_images, list):
+        owner_vehicle_images = [
+            str(Path(str(p).strip()).expanduser())
+            for p in raw_owner_images
+            if str(p).strip()
+        ]
+
+    owner_car_mode = str(raw.get("owner_car_mode", "quiet")).strip().lower()
+    if owner_car_mode not in _VALID_OWNER_CAR_MODES:
+        owner_car_mode = "quiet"
+
+    raw_vision_models = raw.get("vision_models")
+    vision_models: list[str] = []
+    if isinstance(raw_vision_models, list):
+        vision_models = [str(m).strip() for m in raw_vision_models if str(m).strip()]
+    if not vision_models:
+        vision_models = list(VISION_MODEL_FALLBACKS)
+
+    raw_model_name = str(raw.get("model_name", "") or "").strip()
+    raw_model_path = str(raw.get("model_path", "") or "").strip()
+    resolved_model_path = (
+        str(resolve_model_path(raw_model_path, raw_model_name))
+        if (raw_model_name or raw_model_path)
+        else ""
+    )
+    cpu_cap = max(1, min(os.cpu_count() or 4, 8))
+    intra_op_threads = max(1, min(cpu_cap, int(raw.get("intra_op_threads", 4))))
+
+    raw_sound_path = str(raw.get("unknown_car_sound_path", "") or "").strip()
+    sound_path = str(Path(raw_sound_path).expanduser()) if raw_sound_path else ""
+
     return CameraConfig(
         enabled=bool(raw.get("enabled", False)),
         name=str(raw.get("name", "Entrance")),
@@ -230,7 +333,7 @@ def load_camera_config(path: Path | None = None) -> CameraConfig | None:
         cooldown_seconds=max(5.0, float(raw.get("cooldown_seconds", 60.0))),
         min_box_area=max(0.0, float(raw.get("min_box_area", 0.04))),
         max_box_area=min(1.0, float(raw.get("max_box_area", 0.90))),
-        min_full_area=max(0.0, min(1.0, float(raw.get("min_full_area", 0.0)))),
+        min_full_area=max(0.0, min(1.0, float(raw.get("min_full_area", 0.04)))),
         min_aspect_ratio=max(0.0, float(raw.get("min_aspect_ratio", 0.45))),
         max_aspect_ratio=max(0.1, float(raw.get("max_aspect_ratio", 3.5))),
         min_bottom_y=max(0.0, min(1.0, float(raw.get("min_bottom_y", 0.0)))),
@@ -251,12 +354,25 @@ def load_camera_config(path: Path | None = None) -> CameraConfig | None:
         entry_direction=entry_dir,
         min_move_x=max(0.0, float(raw.get("min_move_x", 0.015))),
         entry_x_max=max(0.0, min(1.0, float(raw.get("entry_x_max", 0.45)))),
-        allow_stationary_entry=bool(raw.get("allow_stationary_entry", False)),
+        allow_stationary_entry=bool(raw.get("allow_stationary_entry", True)),
         vision_verify=bool(raw.get("vision_verify", False)),
+        vision_models=vision_models,
+        owner_vehicles=owner_vehicles,
+        owner_vehicle_images=owner_vehicle_images,
+        owner_car_mode=owner_car_mode,
+        alert_classes=alert_classes,
         speak_on_pc=bool(raw.get("speak_on_pc", True)),
-        model_path=str(
-            Path(str(raw.get("model_path", DEFAULT_MODEL_PATH))).expanduser()
+        unknown_car_sound_enabled=bool(raw.get("unknown_car_sound_enabled", True)),
+        unknown_car_sound_path=sound_path,
+        unknown_car_sound_volume=max(
+            10, min(200, int(raw.get("unknown_car_sound_volume", 145)))
         ),
+        unknown_car_min_sink_volume=max(
+            0, min(100, int(raw.get("unknown_car_min_sink_volume", 75)))
+        ),
+        model_path=resolved_model_path,
+        model_name=raw_model_name,
+        intra_op_threads=intra_op_threads,
         active_start=(
             str(raw["active_start"]).strip()
             if raw.get("active_start") not in (None, "")
@@ -434,47 +550,456 @@ def _entry_direction_ok(
     return True
 
 
-def _verify_arrival_with_vision(jpeg_bytes: bytes, camera_name: str = "Entrance") -> bool:
-    """Optional Gemini Flash YES/NO check on candidate alerts; fails open offline."""
+def _coerce_bool(val: Any, default: bool) -> bool:
+    """Coerce JSON booleans cleanly, including stringified 'true'/'false'/'1'/'0'."""
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in {"true", "yes", "1"}:
+            return True
+        if low in {"false", "no", "0", ""}:
+            return False
+    return default
+
+
+def _parse_vision_json(raw_text: str) -> dict[str, Any] | None:
+    """Extract a JSON object from a Gemini Vision reply (handles optional code fences)."""
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 2:
+            text = "\n".join(
+                line for line in lines if not line.strip().startswith("```")
+            ).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return None
+    try:
+        parsed = json.loads(text[start : end + 1])
+    except (ValueError, TypeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _crop_vehicle_jpeg(jpeg_bytes: bytes, vehicle_bbox: BBox) -> bytes | None:
+    """Return a padded JPEG crop around `vehicle_bbox` for sharper VLM inspection."""
+    try:
+        with Image.open(io.BytesIO(jpeg_bytes)) as img:
+            rgb = img.convert("RGB")
+            w, h = rgb.size
+            x1, y1, x2, y2 = vehicle_bbox
+            pad_x = max(0.03, (x2 - x1) * 0.15)
+            pad_y = max(0.03, (y2 - y1) * 0.15)
+            left = max(0, int((x1 - pad_x) * w))
+            top = max(0, int((y1 - pad_y) * h))
+            right = min(w, int((x2 + pad_x) * w))
+            bottom = min(h, int((y2 + pad_y) * h))
+            if right - left < 16 or bottom - top < 16:
+                return None
+            crop = rgb.crop((left, top, right, bottom))
+            crop.thumbnail((512, 512), Image.Resampling.BILINEAR)
+            buf = io.BytesIO()
+            crop.save(buf, format="JPEG", quality=82)
+            return buf.getvalue()
+    except (OSError, ValueError):
+        return None
+
+
+def _load_reference_jpeg(path_str: str) -> bytes | None:
+    p = Path(path_str).expanduser()
+    if not p.is_file():
+        return None
+    try:
+        with Image.open(p) as img:
+            rgb = img.convert("RGB")
+            rgb.thumbnail((640, 480), Image.Resampling.BILINEAR)
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=78)
+            return buf.getvalue()
+    except (OSError, ValueError):
+        return None
+
+
+def _classify_arrival_with_vision(
+    jpeg_bytes: bytes,
+    camera_name: str = "Entrance",
+    *,
+    owner_vehicles: Sequence[str] = (),
+    owner_vehicle_images: Sequence[str] = (),
+    vehicle_bbox: BBox | None = None,
+    models: Sequence[str] = VISION_MODEL_FALLBACKS,
+) -> dict[str, Any]:
+    """Classify an arrival snapshot via Gemini Vision; fails open as an unknown vehicle."""
+    fail_open = {
+        "is_vehicle": True,
+        "is_owner_car": False,
+        "vehicle_description": "",
+        "people_count": 0,
+        "source": "fail_open",
+    }
     if not jpeg_bytes:
-        return True
+        return fail_open
     try:
         from actions.screen_vision import _get_gemini_api_key
 
         api_key = _get_gemini_api_key()
         if not api_key:
-            return True
+            return fail_open
         from google import genai
         from google.genai import types
 
         with Image.open(io.BytesIO(jpeg_bytes)) as img:
             rgb = img.convert("RGB")
-            rgb.thumbnail((768, 432), Image.Resampling.BILINEAR)
+            rgb.thumbnail((1024, 576), Image.Resampling.BILINEAR)
             buf = io.BytesIO()
-            rgb.save(buf, format="JPEG", quality=75)
+            rgb.save(buf, format="JPEG", quality=80)
             resized_bytes = buf.getvalue()
 
-        client = genai.Client(api_key=api_key)
+        has_owner_profile = bool(owner_vehicles)
+        contents: list[Any] = [
+            types.Part.from_text(text="LIVE CAMERA FRAME:"),
+            types.Part.from_bytes(data=resized_bytes, mime_type="image/jpeg"),
+        ]
+        if vehicle_bbox is not None:
+            crop_bytes = _crop_vehicle_jpeg(jpeg_bytes, vehicle_bbox)
+            if crop_bytes:
+                contents.append(types.Part.from_text(text="ZOOMED VEHICLE CROP:"))
+                contents.append(
+                    types.Part.from_bytes(data=crop_bytes, mime_type="image/jpeg")
+                )
+
+        loaded_refs = 0
+        for ref_path in owner_vehicle_images[:4]:
+            ref_bytes = _load_reference_jpeg(ref_path)
+            if ref_bytes:
+                loaded_refs += 1
+                has_owner_profile = True
+                contents.append(
+                    types.Part.from_text(
+                        text=f"REFERENCE PHOTO #{loaded_refs} OF THE OWNER'S CAR:"
+                    )
+                )
+                contents.append(
+                    types.Part.from_bytes(data=ref_bytes, mime_type="image/jpeg")
+                )
+
+        owner_lines = ""
+        if owner_vehicles:
+            joined = "; ".join(owner_vehicles)
+            owner_lines += f"Owner's vehicle description(s): {joined}. "
+        if loaded_refs > 0:
+            owner_lines += (
+                f"Compare the arriving vehicle against the {loaded_refs} reference photo(s) "
+                "of the owner's car provided above. "
+            )
+        if not has_owner_profile:
+            owner_lines = (
+                "No owner vehicle profile or reference photos are configured, so always "
+                "set is_owner_car to false. "
+            )
+
         prompt = (
-            f"Look at this '{camera_name}' entrance camera frame. "
-            "Is there a newly arrived vehicle prominently in the foreground entrance area "
-            "(NOT a tiny distant car behind the wall and NOT just a parked gray car in the back bay)? "
-            "Reply strictly YES or NO."
+            f"Inspect the '{camera_name}' entrance camera frame. "
+            "Determine whether a real vehicle (car/SUV/van/truck) is present in the "
+            "courtyard/entrance area (ignore tiny distant cars behind the stone wall, "
+            "indoor reflections, or cats). "
+            f"{owner_lines}"
+            "If unsure whether the vehicle belongs to the owner, set is_owner_car to false. "
+            "Count any people visible near or exiting the arriving vehicle in people_count (0 if none). "
+            "Reply strictly with a single JSON object and nothing else: "
+            '{"is_vehicle": true/false, "is_owner_car": true/false, '
+            '"vehicle_description": "short color+make/type e.g. black Audi A3 hatchback", '
+            '"people_count": 0}'
         )
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=[
-                types.Part.from_bytes(data=resized_bytes, mime_type="image/jpeg"),
-                prompt,
-            ],
+        contents.append(types.Part.from_text(text=prompt))
+
+        client = genai.Client(
+            api_key=api_key, http_options={"timeout": _VISION_TIMEOUT_MS}
         )
-        answer = (resp.text or "").strip().upper()
-        if answer.startswith("NO"):
-            return False
-        return True
-    except Exception as exc:
-        print(f"[CameraWatcher] Vision verify skipped (fail-open): {exc}", flush=True)
-        return True
+        model_chain = [m for m in models if m] or list(VISION_MODEL_FALLBACKS)
+        last_err: Exception | None = None
+        for model_name in model_chain:
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                )
+                parsed = _parse_vision_json(resp.text or "")
+                if parsed is None:
+                    raw_upper = (resp.text or "").strip().upper()
+                    if raw_upper.startswith("NO"):
+                        return {
+                            "is_vehicle": False,
+                            "is_owner_car": False,
+                            "vehicle_description": "",
+                            "people_count": 0,
+                            "source": "vision",
+                        }
+                    last_err = ValueError(f"Unparseable vision reply from {model_name}")
+                    continue
+                is_vehicle = _coerce_bool(parsed.get("is_vehicle"), True)
+                is_owner = (
+                    _coerce_bool(parsed.get("is_owner_car"), False)
+                    and has_owner_profile
+                )
+                desc = str(parsed.get("vehicle_description", "") or "").strip()[:120]
+                try:
+                    people_count = max(0, int(parsed.get("people_count", 0) or 0))
+                except (TypeError, ValueError):
+                    people_count = 0
+                return {
+                    "is_vehicle": is_vehicle,
+                    "is_owner_car": is_owner,
+                    "vehicle_description": desc,
+                    "people_count": people_count,
+                    "source": "vision",
+                }
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                last_err = exc
+                continue
+            except Exception as exc:  # google-genai APIError subclasses Exception
+                last_err = exc
+                continue
+        if last_err is not None:
+            print(
+                f"[CameraWatcher] Vision classify skipped (fail-open): {last_err}",
+                flush=True,
+            )
+        return fail_open
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        print(f"[CameraWatcher] Vision classify skipped (fail-open): {exc}", flush=True)
+        return fail_open
+
+
+def _verify_arrival_with_vision(jpeg_bytes: bytes, camera_name: str = "Entrance") -> bool:
+    """Backward-compatible boolean wrapper around `_classify_arrival_with_vision`."""
+    res = _classify_arrival_with_vision(jpeg_bytes, camera_name=camera_name)
+    return bool(res.get("is_vehicle", True))
+
+
+_DEFAULT_VERIFY_ARRIVAL_WITH_VISION = _verify_arrival_with_vision
+
+
+def ensure_alert_sound_wav(path: Path | None = None) -> Path:
+    """Synthesize and cache a hot-mastered (-1 dBFS) dual-tone triple-pulse alert WAV."""
+    target = (
+        path
+        if path is not None
+        else (Path.home() / ".cache" / "kurek" / "unknown_car_alert.wav")
+    )
+    try:
+        if target.is_file() and target.stat().st_size > 100:
+            return target
+    except OSError:
+        pass
+
+    sample_rate = 44100
+    pulse_s = 0.26
+    gap_s = 0.11
+    fade_samples = int(sample_rate * 0.008)
+    freqs = [(880.0, 1320.0, 1760.0), (987.77, 1479.98, 1975.53), (1174.66, 1760.0, 2349.32)]
+    chunks: list[np.ndarray] = []
+    gap = np.zeros(int(sample_rate * gap_s), dtype=np.float32)
+
+    for idx, (f1, f2, f3) in enumerate(freqs):
+        n = int(sample_rate * pulse_s)
+        t = np.arange(n, dtype=np.float32) / float(sample_rate)
+        sig = (
+            0.55 * np.sin(2.0 * np.pi * f1 * t)
+            + 0.35 * np.sin(2.0 * np.pi * f2 * t)
+            + 0.18 * np.sin(2.0 * np.pi * f3 * t)
+        )
+        # Gentle soft-clipping increases perceived RMS loudness without harsh aliasing
+        sig = np.tanh(sig * 1.45)
+        peak = float(np.max(np.abs(sig))) or 1.0
+        sig = (sig / peak) * 0.891  # -1 dBFS
+        if fade_samples > 0 and n > fade_samples * 2:
+            ramp = np.linspace(0.0, 1.0, fade_samples, dtype=np.float32)
+            sig[:fade_samples] *= ramp
+            sig[-fade_samples:] *= ramp[::-1]
+        chunks.append(sig)
+        if idx < len(freqs) - 1:
+            chunks.append(gap)
+
+    waveform = np.concatenate(chunks)
+    pcm16 = np.clip(np.round(waveform * 32767.0), -32768, 32767).astype("<i2")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp.wav")
+    with wave.open(str(tmp), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16.tobytes())
+    tmp.replace(target)
+    return target
+
+
+def _get_default_sink_audio_state() -> tuple[int | None, bool]:
+    """Return (volume_pct, is_muted) for PipeWire/PulseAudio @DEFAULT_SINK@ via pactl.
+
+    Fails safe (returns ``(None, True)``) if ``pactl get-sink-mute`` fails so we never
+    bump volume when mute status is unknown, and takes the max channel percentage on
+    multi-channel sinks.
+    """
+    if not shutil.which("pactl"):
+        return None, True
+    try:
+        mute_res = subprocess.run(
+            ["pactl", "get-sink-mute", "@DEFAULT_SINK@"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if mute_res.returncode != 0:
+            return None, True
+        is_muted = "yes" in (mute_res.stdout or "").lower()
+        vol_res = subprocess.run(
+            ["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if vol_res.returncode != 0:
+            return None, is_muted
+        pcts = [int(v) for v in re.findall(r"(\d+)%", vol_res.stdout or "")]
+        return (max(pcts) if pcts else None), is_muted
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None, True
+
+
+def _set_default_sink_volume(pct: int) -> bool:
+    if not shutil.which("pactl"):
+        return False
+    clamped = max(0, min(100, int(pct)))
+    try:
+        res = subprocess.run(
+            ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{clamped}%"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _build_alert_sound_command(wav_path: Path, volume: int) -> list[str] | None:
+    vol = max(10, min(200, int(volume)))
+    if shutil.which("mpv"):
+        return [
+            "mpv",
+            "--no-video",
+            "--really-quiet",
+            "--ao=pipewire",
+            "--load-scripts=no",
+            "--volume-max=200",
+            f"--volume={vol}",
+            "--af=alimiter=limit=0.95",
+            str(wav_path),
+        ]
+    if shutil.which("paplay"):
+        pa_vol = max(0, min(131072, int(round(65536 * vol / 100.0))))
+        return ["paplay", f"--volume={pa_vol}", str(wav_path)]
+    if shutil.which("pw-play"):
+        pw_vol = max(0.0, min(1.0, vol / 100.0))
+        return ["pw-play", "--media-role=Alert", f"--volume={pw_vol:.3f}", str(wav_path)]
+    if shutil.which("aplay"):
+        return ["aplay", "-q", str(wav_path)]
+    return None
+
+
+def _play_alert_sound_sync(
+    wav_path: Path, volume: int = 145, min_sink_volume: int = 75
+) -> bool:
+    cmd = _build_alert_sound_command(wav_path, volume=volume)
+    if cmd is None:
+        return False
+    restore_vol: int | None = None
+    floor = max(0, min(100, int(min_sink_volume)))
+    if floor > 0:
+        with _SINK_VOL_LOCK:
+            cur_vol, is_muted = _get_default_sink_audio_state()
+            if not is_muted and cur_vol is not None and cur_vol < floor:
+                if _set_default_sink_volume(floor):
+                    restore_vol = cur_vol
+            try:
+                res = subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+                return res.returncode == 0
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"[CameraWatcher] Alert sound playback error: {exc}", flush=True)
+                return False
+            finally:
+                if restore_vol is not None:
+                    _set_default_sink_volume(restore_vol)
+    try:
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[CameraWatcher] Alert sound playback error: {exc}", flush=True)
+        return False
+
+
+def play_unknown_car_alert_sound(
+    *,
+    sound_path: str = "",
+    volume: int = 145,
+    min_sink_volume: int = 75,
+    async_play: bool = True,
+) -> bool:
+    """Play a distinct loud alert sound on a dedicated PipeWire stream (never via mpv_sink)."""
+    if os.environ.get("KUREK_DISABLE_ALERT_SOUND", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }:
+        return False
+    try:
+        custom = Path(sound_path).expanduser() if sound_path.strip() else None
+        if custom is not None and custom.is_file():
+            wav_path = custom
+        else:
+            wav_path = ensure_alert_sound_wav()
+    except (OSError, ValueError) as exc:
+        print(f"[CameraWatcher] Alert sound preparation error: {exc}", flush=True)
+        return False
+
+    if not async_play:
+        return _play_alert_sound_sync(
+            wav_path, volume=volume, min_sink_volume=min_sink_volume
+        )
+
+    thread = threading.Thread(
+        target=_play_alert_sound_sync,
+        args=(wav_path, volume, min_sink_volume),
+        name="kurek-camera-alert-sound",
+        daemon=True,
+    )
+    thread.start()
+    return True
 
 
 def _point_in_box(x: float, y: float, box: BBox) -> bool:
@@ -519,11 +1044,86 @@ def _bbox_motion_diff(
     return float(np.mean(np.abs(patch_cur - patch_ref)))
 
 
+def _infer_model_input_size(session: Any, default: int = 640) -> int:
+    """Infer square input size from an ONNX session input shape, falling back to `default`."""
+    try:
+        inputs = session.get_inputs()
+        if inputs:
+            shape = getattr(inputs[0], "shape", None)
+            if isinstance(shape, (list, tuple)) and len(shape) >= 4:
+                dim = shape[2]
+                if isinstance(dim, int) and dim >= 32:
+                    return int(dim)
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return default
+    return default
+
+
+def _decode_yolo_predictions(raw_output: Any) -> np.ndarray:
+    """Validate and normalize raw YOLOv8/YOLO11 ONNX output into shape (N, 4 + num_classes)."""
+    arr = np.asarray(raw_output)
+    if arr.ndim != 3 or arr.shape[0] != 1:
+        raise ValueError(
+            f"Unsupported YOLO ONNX output shape {arr.shape}; "
+            "expected (1, 84, N) raw export with nms=False"
+        )
+    mat = arr[0]
+    d0, d1 = mat.shape
+    min_cols = 4 + max(VEHICLE_CLASSES) + 1
+    if min(d0, d1) <= 6:
+        raise ValueError(
+            f"Unsupported YOLO ONNX output shape {arr.shape}; "
+            "NMS-baked/end-to-end exports are not supported, export with nms=False"
+        )
+    if d0 < d1 and d0 >= min_cols:
+        return mat.T
+    if d1 >= min_cols and d0 >= d1:
+        return mat
+    raise ValueError(
+        f"Unsupported YOLO ONNX output shape {arr.shape}; "
+        f"expected at least {min_cols} channels with nms=False"
+    )
+
+
+def _box_in_roi(
+    full_bbox: BBox, roi: BBox | None
+) -> tuple[bool, BBox, float]:
+    """Post-inference ROI check returning (inside_roi, roi_relative_bbox, roi_area_fraction)."""
+    if roi is None:
+        return True, full_bbox, _box_area(full_bbox)
+    ix1 = max(full_bbox[0], roi[0])
+    iy1 = max(full_bbox[1], roi[1])
+    ix2 = min(full_bbox[2], roi[2])
+    iy2 = min(full_bbox[3], roi[3])
+    iw = max(0.0, ix2 - ix1)
+    ih = max(0.0, iy2 - iy1)
+    inter_area = iw * ih
+    if inter_area <= 0.0:
+        return False, (0.0, 0.0, 0.0, 0.0), 0.0
+    full_area = _box_area(full_bbox)
+    fcx = (full_bbox[0] + full_bbox[2]) * 0.5
+    fcy = (full_bbox[1] + full_bbox[3]) * 0.5
+    inside = (
+        _point_in_box(fcx, fcy, roi)
+        or _point_in_box(fcx, full_bbox[3], roi)
+        or (full_area > 0.0 and (inter_area / full_area) >= 0.35)
+    )
+    rw = max(1e-6, roi[2] - roi[0])
+    rh = max(1e-6, roi[3] - roi[1])
+    roi_bbox: BBox = (
+        max(0.0, min(1.0, (full_bbox[0] - roi[0]) / rw)),
+        max(0.0, min(1.0, (full_bbox[1] - roi[1]) / rh)),
+        max(0.0, min(1.0, (full_bbox[2] - roi[0]) / rw)),
+        max(0.0, min(1.0, (full_bbox[3] - roi[1]) / rh)),
+    )
+    return inside, roi_bbox, _box_area(roi_bbox)
+
+
 def _detect_with_occluders(
     jpeg_bytes: bytes,
     session: Any,
     roi: BBox | None = None,
-    conf_thresh: float = 0.45,
+    conf_thresh: float = 0.42,
     *,
     nms_iou: float = 0.45,
     min_box_area: float = 0.04,
@@ -533,22 +1133,29 @@ def _detect_with_occluders(
     max_aspect_ratio: float = 3.5,
     min_bottom_y: float = 0.0,
     exclude_zones: Sequence[BBox] | None = None,
+    rejections: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Runs YOLOv8n ONNX and returns (vehicle_hits, has_large_foreground_occluder)."""
+    """Runs YOLO ONNX on the full frame and applies post-inference ROI & geometry filtering."""
+    input_size = _infer_model_input_size(session, default=640)
     with Image.open(io.BytesIO(jpeg_bytes)) as raw_img:
         img = raw_img.convert("RGB")
         full_w, full_h = img.size
-        cropped, (crop_left, crop_top, _, _) = _crop_roi_with_bounds(img, roi)
-        crop_w, crop_h = cropped.size
-        inp_tensor, scale, pad_x, pad_y = _preprocess_yolo_with_meta(cropped, size=640)
+        inp_tensor, scale, pad_x, pad_y = _preprocess_yolo_with_meta(
+            img, size=input_size
+        )
 
     input_name = session.get_inputs()[0].name
-    preds = session.run(None, {input_name: inp_tensor})[0]
-    preds = np.squeeze(preds, 0).T  # (8400, 84)
+    raw_output = session.run(None, {input_name: inp_tensor})[0]
+    preds = _decode_yolo_predictions(raw_output)
     scores = preds[:, 4:]
     class_ids = np.argmax(scores, axis=1)
     confs = scores[np.arange(len(preds)), class_ids]
-    mask = confs >= conf_thresh
+    probe_floor = (
+        min(conf_thresh, max(0.15, conf_thresh * 0.5))
+        if rejections is not None
+        else conf_thresh
+    )
+    mask = confs >= probe_floor
 
     raw_boxes = preds[mask, :4]
     raw_cids = class_ids[mask]
@@ -557,44 +1164,79 @@ def _detect_with_occluders(
     vehicle_candidates: list[dict[str, Any]] = []
     non_vehicle_boxes: list[tuple[BBox, float]] = []
     occluded = False
+    dedup_rej: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _rec_rej(reason: str, label: str, score: float, full_area: float, full_bbox: BBox) -> None:
+        if rejections is None:
+            return
+        key = (reason, label)
+        prev = dedup_rej.get(key)
+        if prev is None or score > float(prev["conf"]):
+            dedup_rej[key] = {
+                "reason": reason,
+                "label": label,
+                "conf": round(score, 3),
+                "area": round(full_area, 4),
+                "bbox": [round(v, 3) for v in full_bbox],
+            }
+
+    def _flush_rej() -> None:
+        if rejections is not None and dedup_rej:
+            rejections.extend(
+                sorted(dedup_rej.values(), key=lambda r: float(r["conf"]), reverse=True)
+            )
 
     for box, cid, cf in zip(raw_boxes, raw_cids, raw_confs):
         cx, cy, bw, bh = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
-        rx1 = max(0.0, min(float(crop_w), (cx - bw / 2.0 - pad_x) / scale))
-        ry1 = max(0.0, min(float(crop_h), (cy - bh / 2.0 - pad_y) / scale))
-        rx2 = max(0.0, min(float(crop_w), (cx + bw / 2.0 - pad_x) / scale))
-        ry2 = max(0.0, min(float(crop_h), (cy + bh / 2.0 - pad_y) / scale))
-        box_w = rx2 - rx1
-        box_h = ry2 - ry1
+        fx1 = max(0.0, min(float(full_w), (cx - bw / 2.0 - pad_x) / scale))
+        fy1 = max(0.0, min(float(full_h), (cy - bh / 2.0 - pad_y) / scale))
+        fx2 = max(0.0, min(float(full_w), (cx + bw / 2.0 - pad_x) / scale))
+        fy2 = max(0.0, min(float(full_h), (cy + bh / 2.0 - pad_y) / scale))
+        box_w = fx2 - fx1
+        box_h = fy2 - fy1
         if box_w <= 0.0 or box_h <= 0.0:
             continue
 
-        roi_bbox: BBox = (rx1 / crop_w, ry1 / crop_h, rx2 / crop_w, ry2 / crop_h)
         full_bbox: BBox = (
-            (crop_left + rx1) / full_w,
-            (crop_top + ry1) / full_h,
-            (crop_left + rx2) / full_w,
-            (crop_top + ry2) / full_h,
+            fx1 / full_w,
+            fy1 / full_h,
+            fx2 / full_w,
+            fy2 / full_h,
         )
         full_area = _box_area(full_bbox)
         score = float(cf)
         cid_int = int(cid)
         label = VEHICLE_CLASSES.get(cid_int)
         if label is None:
-            non_vehicle_boxes.append((full_bbox, score))
-            if cid_int in OCCLUDER_CLASSES and full_area >= 0.04 and score >= 0.35:
-                occluded = True
+            if score >= conf_thresh:
+                # People walking near/exiting a car must never suppress overlapping vehicle boxes;
+                # non-person occluders (e.g. windowsill cats) still suppress false car hits.
+                if cid_int != 0:
+                    non_vehicle_boxes.append((full_bbox, score))
+                if (
+                    cid_int in OCCLUDER_CLASSES
+                    and full_area >= 0.04
+                    and score >= 0.35
+                    and _box_in_roi(full_bbox, roi)[0]
+                ):
+                    occluded = True
             continue
 
-        area = (box_w / crop_w) * (box_h / crop_h)
+        inside_roi, roi_bbox, area = _box_in_roi(full_bbox, roi)
+        if score < conf_thresh:
+            if inside_roi:
+                _rec_rej("conf", label, score, full_area, full_bbox)
+            continue
+        if not inside_roi:
+            _rec_rej("roi", label, score, full_area, full_bbox)
+            continue
+
         aspect = box_w / box_h
-        if area < min_box_area or area > max_box_area:
+        if area < min_box_area or area > max_box_area or full_area < min_full_area:
+            _rec_rej("area", label, score, full_area, full_bbox)
             continue
-        if full_area < min_full_area:
-            continue
-        if aspect < min_aspect_ratio or aspect > max_aspect_ratio:
-            continue
-        if full_bbox[3] < min_bottom_y:
+        if aspect < min_aspect_ratio or aspect > max_aspect_ratio or full_bbox[3] < min_bottom_y:
+            _rec_rej("geometry", label, score, full_area, full_bbox)
             continue
         if exclude_zones:
             fcx = (full_bbox[0] + full_bbox[2]) * 0.5
@@ -603,6 +1245,7 @@ def _detect_with_occluders(
                 _point_in_box(fcx, fcy, zone) and _point_in_box(fcx, full_bbox[3], zone)
                 for zone in exclude_zones
             ):
+                _rec_rej("exclude_zone", label, score, full_area, full_bbox)
                 continue
 
         vehicle_candidates.append(
@@ -620,9 +1263,10 @@ def _detect_with_occluders(
         )
 
     if not vehicle_candidates:
+        _flush_rej()
         return [], occluded
 
-    # Suppress vehicle candidates heavily overlapped by a higher-confidence non-vehicle box (e.g. cat/person)
+    # Suppress vehicle candidates heavily overlapped by a higher-confidence non-person box (e.g. cat)
     if non_vehicle_boxes:
         filtered: list[dict[str, Any]] = []
         for cand in vehicle_candidates:
@@ -632,12 +1276,17 @@ def _detect_with_occluders(
                 nv_score > cscore and _box_iou(cbox, nv_box) >= 0.55
                 for nv_box, nv_score in non_vehicle_boxes
             )
-            if not conflict:
+            if conflict:
+                _rec_rej("conflict", cand["label"], cscore, cand["full_area"], cbox)
+            else:
                 filtered.append(cand)
         vehicle_candidates = filtered
 
     if not vehicle_candidates:
+        _flush_rej()
         return [], occluded
+
+    _flush_rej()
 
     kept_idx = _nms_indices(
         [c["_full_bbox"] for c in vehicle_candidates],
@@ -666,7 +1315,7 @@ def detect_vehicles(
     jpeg_bytes: bytes,
     session: Any,
     roi: BBox | None = None,
-    conf_thresh: float = 0.45,
+    conf_thresh: float = 0.42,
     *,
     nms_iou: float = 0.45,
     min_box_area: float = 0.04,
@@ -677,7 +1326,7 @@ def detect_vehicles(
     min_bottom_y: float = 0.0,
     exclude_zones: Sequence[BBox] | None = None,
 ) -> list[dict[str, Any]]:
-    """Runs YOLOv8n ONNX on a JPEG frame and returns NMS-deduped, geometry-filtered vehicle hits."""
+    """Runs YOLO ONNX on a full JPEG frame and returns post-ROI, NMS-deduped vehicle hits."""
     hits, _ = _detect_with_occluders(
         jpeg_bytes,
         session,
@@ -740,6 +1389,9 @@ class CameraWatcher:
         self._last_error: str = ""
         self._latest_jpeg: bytes | None = None
         self._last_state_save_ts: float = 0.0
+        self._last_rejection_sig: tuple[str, ...] = ()
+        self._last_rejection_log_ts: float = 0.0
+        self._active_model_path: str = ""
         self._state = _ArrivalState()
         self._load_stationary_state()
 
@@ -798,21 +1450,75 @@ class CameraWatcher:
             return self._session
         if not self.config:
             return None
-        model_file = Path(self.config.model_path)
+        model_file = resolve_model_path(self.config.model_path, self.config.model_name)
+        if not model_file.exists():
+            if model_file.name == DEFAULT_PREFERRED_MODEL:
+                fallback = model_file.with_name(DEFAULT_FALLBACK_MODEL)
+                if fallback.exists():
+                    print(
+                        f"[CameraWatcher] Preferred model {model_file.name} not found; "
+                        f"falling back to {fallback.name}",
+                        flush=True,
+                    )
+                    model_file = fallback
         if not model_file.exists():
             self._last_error = f"ONNX model missing: {model_file}"
             return None
         import onnxruntime as ort
 
+        cpu_cap = max(1, min(os.cpu_count() or 4, 8))
+        threads = max(1, min(cpu_cap, int(self.config.intra_op_threads)))
         opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
+        opts.intra_op_num_threads = threads
         opts.inter_op_num_threads = 1
         opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
         self._session = ort.InferenceSession(
             str(model_file), sess_options=opts, providers=["CPUExecutionProvider"]
         )
+        self._active_model_path = str(model_file)
         return self._session
+
+    def _log_rejections(
+        self, rejections: Sequence[dict[str, Any]], ts: float
+    ) -> None:
+        """Rate-limited, deduplicated structured logging for rejected vehicle detections."""
+        if not rejections:
+            self._last_rejection_sig = ()
+            return
+        bg_reasons = {"roi", "exclude_zone", "area", "geometry", "stationary"}
+        deduped: dict[tuple[str, str], dict[str, Any]] = {}
+        for item in rejections:
+            key = (str(item.get("reason", "unknown")), str(item.get("label", "?")))
+            try:
+                conf = float(item.get("conf", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                conf = 0.0
+            prev = deduped.get(key)
+            if prev is None or conf > float(prev.get("_sort_conf", -1.0)):
+                entry = dict(item)
+                entry["_sort_conf"] = conf
+                deduped[key] = entry
+        ordered = sorted(
+            deduped.values(),
+            key=lambda r: (
+                1 if str(r.get("reason", "")) in bg_reasons else 0,
+                -float(r.get("_sort_conf", 0.0)),
+            ),
+        )
+        sig = tuple(sorted({str(r.get("reason", "unknown")) for r in ordered}))
+        changed = sig != self._last_rejection_sig
+        if not changed and (ts - self._last_rejection_log_ts) < _REJECTION_LOG_INTERVAL_S:
+            return
+        self._last_rejection_sig = sig
+        self._last_rejection_log_ts = ts
+        summary = ", ".join(
+            f"reason={r.get('reason')} label={r.get('label', '?')} "
+            f"conf={r.get('conf', '?')} area={r.get('area', '?')}"
+            for r in ordered[:4]
+        )
+        extra = f" (+{len(ordered) - 4} more)" if len(ordered) > 4 else ""
+        print(f"[CameraWatcher] Rejected vehicle(s): {summary}{extra}", flush=True)
 
     def start(self) -> bool:
         with self._lock:
@@ -907,7 +1613,11 @@ class CameraWatcher:
         return None
 
     def trigger_test_alert(
-        self, jpeg_bytes: bytes | None = None, message: str | None = None, speak: bool = True
+        self,
+        jpeg_bytes: bytes | None = None,
+        message: str | None = None,
+        speak: bool = True,
+        play_sound: bool | None = None,
     ) -> dict[str, Any]:
         """Emits an alert/snapshot through both PC (doorcam) and remote phone alert paths."""
         ts = time.time()
@@ -922,6 +1632,9 @@ class CameraWatcher:
                 "camera": cam_name,
                 "label": "snapshot" if message else "car",
                 "confidence": 1.0,
+                "is_owner_car": False,
+                "vehicle_description": "",
+                "people_count": 0,
                 "message": message or f"Test alert: Car detected at {cam_name}.",
                 "has_snapshot": jpeg_bytes is not None,
             }
@@ -929,11 +1642,19 @@ class CameraWatcher:
             st.alerts.append(alert)
             if jpeg_bytes is not None:
                 self._latest_jpeg = jpeg_bytes
-        self._emit_local_alert(alert, jpeg_bytes, speak_override=speak)
+        self._emit_local_alert(
+            alert,
+            jpeg_bytes,
+            speak_override=speak,
+            play_sound_override=play_sound,
+        )
         return alert
 
     def _detect_frame_with_occluders(
-        self, jpeg_bytes: bytes, session: Any | None = None
+        self,
+        jpeg_bytes: bytes,
+        session: Any | None = None,
+        rejections: list[dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         cfg = self.config
         if cfg is None:
@@ -942,20 +1663,26 @@ class CameraWatcher:
         if sess is None:
             return [], False
         floor_conf = min(cfg.confidence, cfg.clear_confidence)
-        return _detect_with_occluders(
-            jpeg_bytes,
-            sess,
-            roi=cfg.roi,
-            conf_thresh=floor_conf,
-            nms_iou=cfg.nms_iou,
-            min_box_area=cfg.min_box_area,
-            max_box_area=cfg.max_box_area,
-            min_full_area=cfg.min_full_area,
-            min_aspect_ratio=cfg.min_aspect_ratio,
-            max_aspect_ratio=cfg.max_aspect_ratio,
-            min_bottom_y=cfg.min_bottom_y,
-            exclude_zones=cfg.exclude_zones,
-        )
+        try:
+            return _detect_with_occluders(
+                jpeg_bytes,
+                sess,
+                roi=cfg.roi,
+                conf_thresh=floor_conf,
+                nms_iou=cfg.nms_iou,
+                min_box_area=cfg.min_box_area,
+                max_box_area=cfg.max_box_area,
+                min_full_area=cfg.min_full_area,
+                min_aspect_ratio=cfg.min_aspect_ratio,
+                max_aspect_ratio=cfg.max_aspect_ratio,
+                min_bottom_y=cfg.min_bottom_y,
+                exclude_zones=cfg.exclude_zones,
+                rejections=rejections,
+            )
+        except ValueError as exc:
+            self._last_error = str(exc)
+            print(f"[CameraWatcher] Detection error: {exc}", flush=True)
+            return [], False
 
     def detect_frame(self, jpeg_bytes: bytes, session: Any | None = None) -> list[dict[str, Any]]:
         """Runs detect_vehicles with this watcher's full CameraConfig filters and hysteresis floor."""
@@ -969,8 +1696,17 @@ class CameraWatcher:
         now: float | None = None,
     ) -> dict[str, Any] | None:
         """End-to-end single-frame detection + arrival state machine."""
-        hits, occluded = self._detect_frame_with_occluders(jpeg_bytes, session=session)
-        return self.process_detections(hits, jpeg_bytes=jpeg_bytes, now=now, occluded=occluded)
+        rejections: list[dict[str, Any]] = []
+        hits, occluded = self._detect_frame_with_occluders(
+            jpeg_bytes, session=session, rejections=rejections
+        )
+        return self.process_detections(
+            hits,
+            jpeg_bytes=jpeg_bytes,
+            now=now,
+            occluded=occluded,
+            rejections=rejections,
+        )
 
     def _update_reference_gray(
         self, st: _ArrivalState, gray: np.ndarray | None
@@ -982,6 +1718,46 @@ class CameraWatcher:
         else:
             st.reference_gray = 0.75 * st.reference_gray + 0.25 * gray
 
+    @staticmethod
+    def _format_arrival_message(
+        label: str,
+        camera_name: str,
+        *,
+        is_owner_car: bool,
+        vehicle_description: str,
+        people_count: int,
+    ) -> str:
+        people_suffix = ""
+        if people_count == 1:
+            people_suffix = " (1 person)"
+        elif people_count > 1:
+            people_suffix = f" ({people_count} people)"
+        if is_owner_car:
+            if vehicle_description:
+                return f"Owner car ({vehicle_description}) detected at {camera_name}{people_suffix}."
+            return f"Owner car detected at {camera_name}{people_suffix}."
+        if vehicle_description:
+            return f"Unknown {vehicle_description} detected at {camera_name}{people_suffix}."
+        return f"{label.capitalize()} detected at {camera_name}{people_suffix}."
+
+    @staticmethod
+    def _format_spoken_message(alert: dict[str, Any]) -> str:
+        cam_name = str(alert.get("camera", "Entrance"))
+        is_owner = bool(alert.get("is_owner_car", False))
+        desc = str(alert.get("vehicle_description", "") or "").strip()
+        people = max(0, int(alert.get("people_count", 0) or 0))
+        people_phrase = ""
+        if people == 1:
+            people_phrase = " with 1 person"
+        elif people > 1:
+            people_phrase = f" with {people} people"
+        if is_owner:
+            return f"Your car{people_phrase} at {cam_name}."
+        if desc:
+            return f"Unknown {desc}{people_phrase} at {cam_name}."
+        label = str(alert.get("label", "car")).capitalize()
+        return f"{label}{people_phrase} at {cam_name}."
+
     def process_detections(
         self,
         detections: list[dict[str, Any]],
@@ -989,6 +1765,7 @@ class CameraWatcher:
         now: float | None = None,
         *,
         occluded: bool = False,
+        rejections: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         """Arrival state machine with hysteresis, stationary suppression, and motion gating."""
         cfg = self.config
@@ -996,13 +1773,33 @@ class CameraWatcher:
             return None
         ts = time.time() if now is None else now
         alert: dict[str, Any] | None = None
+        rej_log: list[dict[str, Any]] = list(rejections) if rejections else []
         need_gray = jpeg_bytes is not None and (
             cfg.motion_threshold > 0.0 or cfg.interframe_motion_threshold > 0.0
         )
         cur_gray = _frame_to_gray_small(jpeg_bytes) if need_gray and jpeg_bytes is not None else None
 
-        # Other vehicles may aid detection, but must never trigger arrival speech or phone alerts.
-        detections = [d for d in detections if d.get("label") == "car"]
+        allowed_classes = {
+            c.strip().lower()
+            for c in (cfg.alert_classes or _DEFAULT_ALERT_CLASSES)
+            if c.strip()
+        }
+        filtered_detections: list[dict[str, Any]] = []
+        for det in detections:
+            det_label = str(det.get("label", "")).strip().lower()
+            if det_label in allowed_classes:
+                filtered_detections.append(det)
+            elif det_label:
+                rej_log.append(
+                    {
+                        "reason": "class",
+                        "label": det_label,
+                        "conf": det.get("confidence", 0.0),
+                        "area": det.get("full_area", 0.0),
+                    }
+                )
+        detections = filtered_detections
+
         clear_floor = min(cfg.confidence, cfg.clear_confidence)
         present_hits = [
             d for d in detections if float(d.get("confidence", 0.0)) >= clear_floor
@@ -1052,6 +1849,7 @@ class CameraWatcher:
             if spatial_hits or st.stationary_boxes:
                 matched_stationary: set[int] = set()
                 novel_candidates: list[tuple[dict[str, Any], BBox]] = []
+                has_unmatched_vehicle = False
 
                 for det, bbox in spatial_hits:
                     assert bbox is not None
@@ -1062,8 +1860,28 @@ class CameraWatcher:
                             sbox.clear_frames = 0
                             matched_stationary.add(idx)
                             hit_stationary = True
+                            rej_log.append(
+                                {
+                                    "reason": "stationary",
+                                    "label": det.get("label", "car"),
+                                    "conf": det.get("confidence", 0.0),
+                                    "area": det.get("full_area", 0.0),
+                                }
+                            )
                             break
-                    if not hit_stationary and float(det.get("confidence", 0.0)) >= cfg.confidence:
+                    if not hit_stationary:
+                        has_unmatched_vehicle = True
+                        det_conf = float(det.get("confidence", 0.0))
+                        if det_conf < cfg.confidence:
+                            rej_log.append(
+                                {
+                                    "reason": "conf",
+                                    "label": det.get("label", "car"),
+                                    "conf": det_conf,
+                                    "area": det.get("full_area", 0.0),
+                                }
+                            )
+                            continue
                         # Motion gate: if we have a pre-arrival reference frame, require pixel change
                         if (
                             cfg.motion_threshold > 0.0
@@ -1072,6 +1890,14 @@ class CameraWatcher:
                         ):
                             diff = _bbox_motion_diff(cur_gray, st.reference_gray, bbox)
                             if diff < cfg.motion_threshold:
+                                rej_log.append(
+                                    {
+                                        "reason": "motion",
+                                        "label": det.get("label", "car"),
+                                        "conf": det_conf,
+                                        "area": det.get("full_area", 0.0),
+                                    }
+                                )
                                 continue
                         novel_candidates.append((det, bbox))
 
@@ -1138,9 +1964,45 @@ class CameraWatcher:
                                     top_det["confidence"],
                                     top_bbox,
                                 )
-                        # Update reference after confirming/rejecting streak
-                        if not occluded:
-                            self._update_reference_gray(st, cur_gray)
+                            elif muted:
+                                rej_log.append(
+                                    {
+                                        "reason": "muted",
+                                        "label": top_det["label"],
+                                        "conf": top_det["confidence"],
+                                        "area": top_det.get("full_area", 0.0),
+                                    }
+                                )
+                            else:
+                                rej_log.append(
+                                    {
+                                        "reason": "cooldown",
+                                        "label": top_det["label"],
+                                        "conf": top_det["confidence"],
+                                        "area": top_det.get("full_area", 0.0),
+                                    }
+                                )
+                        else:
+                            if not dir_ok:
+                                rej_log.append(
+                                    {
+                                        "reason": "direction",
+                                        "label": top_det["label"],
+                                        "conf": top_det["confidence"],
+                                        "area": top_det.get("full_area", 0.0),
+                                    }
+                                )
+                            if not interframe_ok:
+                                rej_log.append(
+                                    {
+                                        "reason": "motion",
+                                        "label": top_det["label"],
+                                        "conf": top_det["confidence"],
+                                        "area": top_det.get("full_area", 0.0),
+                                    }
+                                )
+                        # Never blend candidate/rejected vehicle frames into reference_gray;
+                        # confirmed arrivals are now in stationary_boxes and adapt once parked.
                 else:
                     st.hit_streak = 0
                     st.streak_first_bbox = None
@@ -1151,8 +2013,8 @@ class CameraWatcher:
                             st.present = False
                     else:
                         st.clear_streak = 0
-                    # No active novel arrival: keep reference frame fresh (unless occluded by cat/person)
-                    if not occluded:
+                    # Only blend background reference when no unconfirmed vehicle candidate is present
+                    if not occluded and not has_unmatched_vehicle:
                         self._update_reference_gray(st, cur_gray)
 
                 if state_changed or (
@@ -1186,7 +2048,7 @@ class CameraWatcher:
                     st.clear_streak += 1
                     if st.present and st.clear_streak >= cfg.clear_frames:
                         st.present = False
-                if not occluded:
+                if not occluded and not present_hits:
                     self._update_reference_gray(st, cur_gray)
 
             if cur_gray is not None:
@@ -1196,14 +2058,73 @@ class CameraWatcher:
             self._save_stationary_state(boxes_to_persist, ts)
 
         if pending_alert_info is not None:
-            label, confidence, _ = pending_alert_info
+            label, confidence, alert_bbox = pending_alert_info
+            vision_info: dict[str, Any] = {
+                "is_vehicle": True,
+                "is_owner_car": False,
+                "vehicle_description": "",
+                "people_count": 0,
+                "source": "disabled",
+            }
             if cfg.vision_verify and jpeg_bytes is not None:
-                if not _verify_arrival_with_vision(jpeg_bytes, cfg.name):
-                    return None
+                if _verify_arrival_with_vision is not _DEFAULT_VERIFY_ARRIVAL_WITH_VISION:
+                    if not _verify_arrival_with_vision(jpeg_bytes, cfg.name):
+                        rej_log.append(
+                            {
+                                "reason": "vision",
+                                "label": label,
+                                "conf": confidence,
+                                "area": _box_area(alert_bbox) if alert_bbox else 0.0,
+                            }
+                        )
+                        self._log_rejections(rej_log, ts)
+                        return None
+                else:
+                    vision_info = _classify_arrival_with_vision(
+                        jpeg_bytes,
+                        cfg.name,
+                        owner_vehicles=cfg.owner_vehicles,
+                        owner_vehicle_images=cfg.owner_vehicle_images,
+                        vehicle_bbox=alert_bbox,
+                        models=cfg.vision_models,
+                    )
+                    if not vision_info.get("is_vehicle", True):
+                        rej_log.append(
+                            {
+                                "reason": "vision",
+                                "label": label,
+                                "conf": confidence,
+                                "area": _box_area(alert_bbox) if alert_bbox else 0.0,
+                            }
+                        )
+                        self._log_rejections(rej_log, ts)
+                        return None
+
+            is_owner_car = bool(vision_info.get("is_owner_car", False))
+            vehicle_desc = str(vision_info.get("vehicle_description", "") or "").strip()
+            people_count = max(0, int(vision_info.get("people_count", 0) or 0))
+            if is_owner_car and cfg.owner_car_mode == "ignore":
+                rej_log.append(
+                    {
+                        "reason": "owner_car",
+                        "label": label,
+                        "conf": confidence,
+                        "area": _box_area(alert_bbox) if alert_bbox else 0.0,
+                    }
+                )
+                self._log_rejections(rej_log, ts)
+                return None
+
             with self._lock:
                 st = self._state
                 st.last_alert_ts = ts
-                msg = f"{label.capitalize()} detected at {cfg.name}."
+                msg = self._format_arrival_message(
+                    label,
+                    cfg.name,
+                    is_owner_car=is_owner_car,
+                    vehicle_description=vehicle_desc,
+                    people_count=people_count,
+                )
                 alert_id = max(st.next_alert_id, int(ts))
                 alert = {
                     "id": alert_id,
@@ -1214,6 +2135,9 @@ class CameraWatcher:
                     "camera": cfg.name,
                     "label": label,
                     "confidence": confidence,
+                    "is_owner_car": is_owner_car,
+                    "vehicle_description": vehicle_desc,
+                    "people_count": people_count,
                     "message": msg,
                     "has_snapshot": jpeg_bytes is not None,
                 }
@@ -1224,6 +2148,8 @@ class CameraWatcher:
 
         if alert is not None:
             self._emit_local_alert(alert, jpeg_bytes)
+        else:
+            self._log_rejections(rej_log, ts)
         return alert
 
     def _emit_local_alert(
@@ -1231,6 +2157,7 @@ class CameraWatcher:
         alert: dict[str, Any],
         jpeg_bytes: bytes | None,
         speak_override: bool | None = None,
+        play_sound_override: bool | None = None,
     ) -> None:
         icon_arg = str(ICON_PATH) if ICON_PATH.exists() else "camera-video"
         if jpeg_bytes:
@@ -1253,12 +2180,15 @@ class CameraWatcher:
             except Exception as exc:
                 print(f"[CameraWatcher] Doorcam archive error: {exc}", flush=True)
 
+        is_owner = bool(alert.get("is_owner_car", False))
+        owner_mode = self.config.owner_car_mode if self.config else "quiet"
+        urgency = "normal" if is_owner else "critical"
         title = f"Kurek — {alert['camera']}"
         body = alert["message"]
         if shutil.which("notify-send"):
             try:
                 subprocess.run(
-                    ["notify-send", "-u", "normal", "-i", icon_arg, title, body],
+                    ["notify-send", "-u", urgency, "-i", icon_arg, title, body],
                     timeout=3,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -1266,16 +2196,35 @@ class CameraWatcher:
             except Exception as exc:
                 print(f"[CameraWatcher] notify-send error: {exc}", flush=True)
 
-        should_speak = (
-            speak_override
-            if speak_override is not None
-            else bool(self.config and self.config.speak_on_pc)
+        should_play_sound = (
+            play_sound_override
+            if play_sound_override is not None
+            else (
+                not is_owner
+                and bool(self.config and self.config.unknown_car_sound_enabled)
+            )
         )
+        if should_play_sound:
+            play_unknown_car_alert_sound(
+                sound_path=self.config.unknown_car_sound_path if self.config else "",
+                volume=self.config.unknown_car_sound_volume if self.config else 145,
+                min_sink_volume=(
+                    self.config.unknown_car_min_sink_volume if self.config else 75
+                ),
+                async_play=True,
+            )
+
+        if speak_override is not None:
+            should_speak = speak_override
+        elif is_owner and owner_mode == "quiet":
+            should_speak = False
+        else:
+            should_speak = bool(self.config and self.config.speak_on_pc)
         if should_speak:
             try:
                 from core.tts import announce
 
-                announce(f"{alert['label'].capitalize()} at {alert['camera']}.")
+                announce(self._format_spoken_message(alert))
             except Exception as exc:
                 print(f"[CameraWatcher] TTS announce error: {exc}", flush=True)
 
@@ -1319,8 +2268,16 @@ class CameraWatcher:
                     continue
                 self._last_frame_ts = time.time()
                 self._last_error = ""
-                hits, occluded = self._detect_frame_with_occluders(frame, session=sess)
-                self.process_detections(hits, jpeg_bytes=frame, occluded=occluded)
+                rejections: list[dict[str, Any]] = []
+                hits, occluded = self._detect_frame_with_occluders(
+                    frame, session=sess, rejections=rejections
+                )
+                self.process_detections(
+                    hits,
+                    jpeg_bytes=frame,
+                    occluded=occluded,
+                    rejections=rejections,
+                )
             except Exception as exc:
                 self._last_error = str(exc)
                 print(f"[CameraWatcher] Loop error: {exc}", flush=True)

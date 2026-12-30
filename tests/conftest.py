@@ -38,13 +38,15 @@ def _clean_kurek_env(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_desktop_toasts(tmp_path_factory, monkeypatch):
-    """Failure-path tests call notify-send for real; shadow it so a test run is silent."""
+    """Failure-path and camera tests call desktop/audio CLIs; shadow them so tests stay silent."""
     stub_dir = tmp_path_factory.getbasetemp() / "bin"
     stub_dir.mkdir(exist_ok=True)
-    stub = stub_dir / "notify-send"
-    stub.write_text("#!/bin/sh\nexit 0\n")
-    stub.chmod(0o755)
+    for tool_name in ("notify-send", "mpv", "paplay", "pw-play", "aplay", "pactl"):
+        stub = stub_dir / tool_name
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
     monkeypatch.setenv("PATH", f"{stub_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("KUREK_DISABLE_ALERT_SOUND", "1")
 
 
 @pytest.fixture(autouse=True)

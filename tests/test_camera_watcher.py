@@ -137,7 +137,7 @@ def test_detect_vehicles_geometry_filters_reject_neighbor_car_and_exclusions():
     assert hits[0]["confidence"] == 0.80
     assert hits[0]["full_bbox"][3] >= 0.38
 
-    # Exclude zone covering the courtyard car suppresses it too
+    # Exclude zone covering the full-frame courtyard car box [0.3125, 0.3611, 0.75, 0.8611]
     hits_excl = detect_vehicles(
         jpeg,
         sess,
@@ -145,7 +145,7 @@ def test_detect_vehicles_geometry_filters_reject_neighbor_car_and_exclusions():
         conf_thresh=0.45,
         min_box_area=0.04,
         min_bottom_y=0.38,
-        exclude_zones=[(0.25, 0.30, 0.70, 0.85)],
+        exclude_zones=[(0.25, 0.30, 0.80, 0.90)],
     )
     assert hits_excl == []
 
@@ -169,7 +169,7 @@ def test_arrival_state_machine_requires_confirm_and_clear(tmp_path: Path):
     jpeg = _make_jpeg()
 
     with patch.object(watcher, "_emit_local_alert") as emit_mock:
-        for label in ("truck", "motorcycle", "bus"):
+        for label in ("motorcycle", "person"):
             for _ in range(3):
                 assert watcher.process_detections([{"label": label, "confidence": 0.99}], jpeg, now=995) is None
         emit_mock.assert_not_called()
@@ -838,3 +838,667 @@ def test_run_loop_sleeps_outside_window_and_releases_session(tmp_path: Path):
     assert ensure_mock.call_count == 0
     assert capture_mock.call_count == 0
     assert watcher._session is None
+
+
+def test_model_resolution_prefers_yolo11s_and_falls_back_to_yolov8n(tmp_path: Path):
+    from core.camera_watcher import resolve_model_path
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    v8 = models_dir / "yolov8n.onnx"
+    v8.write_bytes(b"v8")
+    assert resolve_model_path(models_dir=models_dir) == v8
+
+    y11 = models_dir / "yolo11s.onnx"
+    y11.write_bytes(b"y11")
+    assert resolve_model_path(models_dir=models_dir) == y11
+
+    # Explicit model_name wins over default preference
+    assert resolve_model_path(model_name="yolov8n", models_dir=models_dir) == v8
+    assert resolve_model_path(model_name="yolo11m.onnx", models_dir=models_dir) == (
+        models_dir / "yolo11m.onnx"
+    )
+    custom = tmp_path / "custom.onnx"
+    assert resolve_model_path(model_path=str(custom), models_dir=models_dir) == custom
+
+
+def test_dynamic_input_size_and_incompatible_output_shape_guard(tmp_path: Path):
+    import pytest
+    from core.camera_watcher import _decode_yolo_predictions, _infer_model_input_size
+
+    class _SizedInput:
+        name = "images"
+        shape = [1, 3, 800, 800]
+
+    class _SizedSession:
+        def __init__(self, out_arr):
+            self.seen_shapes = []
+            self._out = out_arr
+
+        def get_inputs(self):
+            return [_SizedInput()]
+
+        def run(self, _outputs, feeds):
+            self.seen_shapes.append(feeds["images"].shape)
+            return [self._out]
+
+    good_out = np.zeros((1, 84, 8400), dtype=np.float32)
+    sess = _SizedSession(good_out)
+    assert _infer_model_input_size(sess) == 800
+    detect_vehicles(_make_jpeg(size=(640, 360)), sess)
+    assert sess.seen_shapes == [(1, 3, 800, 800)]
+
+    # End-to-end / NMS-baked (1, 300, 6) output is rejected cleanly
+    bad_nms_out = np.zeros((1, 300, 6), dtype=np.float32)
+    with pytest.raises(ValueError, match="Unsupported YOLO ONNX output shape"):
+        _decode_yolo_predictions(bad_nms_out)
+
+    # Watcher catches ValueError gracefully without crashing
+    cfg = CameraConfig(enabled=True, rtsp_url="rtsp://x/1", speak_on_pc=False)
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    hits, occ = watcher._detect_frame_with_occluders(
+        _make_jpeg(), session=_SizedSession(bad_nms_out)
+    )
+    assert hits == []
+    assert occ is False
+    assert "Unsupported YOLO ONNX output shape" in watcher.status()["last_error"]
+
+
+def test_full_frame_inference_preserves_edge_clipped_car_and_person_does_not_suppress():
+    jpeg = _make_jpeg(size=(640, 360))
+    # Car partially crossing left ROI edge x=0.14 (full x: 0.06..0.44, y: 0.35..0.80)
+    # Plus an overlapping higher-confidence person exiting the car (MUST NOT suppress the car!)
+    # Plus a car completely outside ROI on the right (full x: 0.80..0.98) -> MUST be rejected by ROI
+    sess = _FakeSession(
+        [
+            (2, 0.72, (160.0, 347.0, 243.0, 162.0)),  # edge-crossing courtyard car
+            (0, 0.91, (165.0, 347.0, 235.0, 160.0)),  # overlapping person next to car
+            (2, 0.88, (570.0, 347.0, 115.0, 140.0)),  # outside-ROI car
+        ]
+    )
+    rejections: list[dict] = []
+    from core.camera_watcher import _detect_with_occluders
+
+    hits, occluded = _detect_with_occluders(
+        jpeg,
+        sess,
+        roi=(0.14, 0.18, 0.72, 0.88),
+        conf_thresh=0.42,
+        rejections=rejections,
+    )
+    assert len(hits) == 1
+    assert hits[0]["label"] == "car"
+    assert hits[0]["confidence"] == 0.72
+    assert occluded is True
+    assert any(r["reason"] == "roi" for r in rejections)
+
+
+def test_alert_classes_allows_car_truck_flip_and_stationary_arrival_within_3s(tmp_path: Path):
+    cfg = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confirm_frames=2,
+        motion_threshold=8.0,
+        startup_baseline_frames=0,
+        speak_on_pc=False,
+    )
+    assert cfg.allow_stationary_entry is True
+    assert cfg.alert_classes == ["car", "truck", "bus"]
+
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    empty_jpeg = _make_jpeg(color=(40, 50, 60))
+    car_box = [0.22, 0.28, 0.56, 0.72]
+    # Car pulls in and is already stopped on frames 1 and 2 (3s RTSP cadence), flipping car -> truck
+    car_jpeg = _make_jpeg(color=(40, 50, 60), rect=(0.22, 0.28, 0.56, 0.72), rect_color=(15, 15, 20))
+    with patch.object(watcher, "_emit_local_alert") as emit_mock:
+        assert watcher.process_detections([], empty_jpeg, now=1000.0) is None
+        assert watcher.process_detections(
+            [{"label": "car", "confidence": 0.48, "full_bbox": car_box}],
+            car_jpeg,
+            now=1003.0,
+        ) is None
+        alert = watcher.process_detections(
+            [{"label": "truck", "confidence": 0.46, "full_bbox": car_box}],
+            car_jpeg,
+            now=1006.0,
+        )
+        assert alert is not None
+        assert alert["is_owner_car"] is False
+        assert emit_mock.call_count == 1
+        # Now registered in stationary_boxes -> does not re-alert while parked
+        assert watcher.process_detections(
+            [{"label": "car", "confidence": 0.55, "full_bbox": car_box}],
+            car_jpeg,
+            now=1100.0,
+        ) is None
+        assert emit_mock.call_count == 1
+
+
+def test_reference_gray_does_not_bleed_rejected_vehicle_into_background(tmp_path: Path):
+    cfg = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confidence=0.45,
+        clear_confidence=0.25,
+        confirm_frames=2,
+        motion_threshold=8.0,
+        startup_baseline_frames=0,
+        speak_on_pc=False,
+    )
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    empty_jpeg = _make_jpeg(color=(180, 180, 180))
+    car_box = [0.22, 0.28, 0.56, 0.72]
+    dark_car_jpeg = _make_jpeg(
+        color=(180, 180, 180), rect=(0.22, 0.28, 0.56, 0.72), rect_color=(15, 15, 15)
+    )
+    with patch.object(watcher, "_emit_local_alert") as emit_mock:
+        assert watcher.process_detections([], empty_jpeg, now=1000.0) is None
+        ref_before = watcher._state.reference_gray.copy()
+        # 5 frames where the dark car is detected below trigger confidence (0.32 >= clear_confidence 0.25)
+        for i in range(5):
+            assert watcher.process_detections(
+                [{"label": "car", "confidence": 0.32, "full_bbox": car_box}],
+                dark_car_jpeg,
+                now=1003.0 + i * 3.0,
+            ) is None
+        # reference_gray must NOT have absorbed the unconfirmed dark car!
+        assert np.allclose(watcher._state.reference_gray, ref_before)
+        # Once confidence crosses threshold on next 2 frames, motion diff vs empty ref still passes!
+        assert watcher.process_detections(
+            [{"label": "car", "confidence": 0.55, "full_bbox": car_box}],
+            dark_car_jpeg,
+            now=1020.0,
+        ) is None
+        alert = watcher.process_detections(
+            [{"label": "car", "confidence": 0.58, "full_bbox": car_box}],
+            dark_car_jpeg,
+            now=1023.0,
+        )
+        assert alert is not None
+        assert emit_mock.call_count == 1
+
+
+def test_rejection_logging_is_structured_and_rate_limited(tmp_path: Path, capsys):
+    cfg = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confidence=0.50,
+        clear_confidence=0.25,
+        confirm_frames=2,
+        motion_threshold=0.0,
+        speak_on_pc=False,
+    )
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    low_hit = [{"label": "car", "confidence": 0.32, "full_bbox": [0.2, 0.3, 0.5, 0.7]}]
+
+    watcher.process_detections(low_hit, now=1000.0)
+    out1 = capsys.readouterr().out
+    assert "reason=conf" in out1
+
+    # Same reason within 15s is suppressed
+    watcher.process_detections(low_hit, now=1005.0)
+    assert capsys.readouterr().out == ""
+
+    # After 15s it logs again
+    watcher.process_detections(low_hit, now=1020.0)
+    assert "reason=conf" in capsys.readouterr().out
+
+
+def test_vision_classification_owner_vs_unknown_modes_and_fail_open(tmp_path: Path):
+    jpeg = _make_jpeg()
+    hit = [{"label": "car", "confidence": 0.78, "full_bbox": [0.22, 0.28, 0.56, 0.72]}]
+
+    # 1. Unknown black Audi A3 with 2 people -> loud sound + critical toast + TTS
+    cfg_unknown = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confirm_frames=1,
+        motion_threshold=0.0,
+        vision_verify=True,
+        owner_vehicles=["silver hatchback"],
+        speak_on_pc=True,
+        unknown_car_sound_enabled=True,
+    )
+    w1 = CameraWatcher(config=cfg_unknown, snapshot_path=tmp_path / "s1.jpg", doorcam_dir=tmp_path / "d1")
+    with (
+        patch(
+            "core.camera_watcher._classify_arrival_with_vision",
+            return_value={
+                "is_vehicle": True,
+                "is_owner_car": False,
+                "vehicle_description": "black Audi A3",
+                "people_count": 2,
+                "source": "vision",
+            },
+        ),
+        patch("core.camera_watcher.play_unknown_car_alert_sound") as sound_mock,
+        patch("core.camera_watcher.subprocess.run") as run_mock,
+        patch("core.camera_watcher.shutil.which", return_value="/usr/bin/notify-send"),
+        patch("core.tts.announce") as announce_mock,
+    ):
+        alert = w1.process_detections(hit, jpeg, now=1000.0)
+        assert alert is not None
+        assert alert["is_owner_car"] is False
+        assert alert["vehicle_description"] == "black Audi A3"
+        assert alert["people_count"] == 2
+        assert "black Audi A3" in alert["message"]
+        assert "2 people" in alert["message"]
+        sound_mock.assert_called_once()
+        notify_cmd = run_mock.call_args[0][0]
+        assert "-u" in notify_cmd and notify_cmd[notify_cmd.index("-u") + 1] == "critical"
+        announce_mock.assert_called_once()
+        assert "Unknown black Audi A3 with 2 people" in announce_mock.call_args[0][0]
+
+    # 2. Owner car in "quiet" mode -> normal toast only, NO loud sound, NO TTS
+    cfg_quiet = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confirm_frames=1,
+        motion_threshold=0.0,
+        vision_verify=True,
+        owner_vehicles=["silver hatchback"],
+        owner_car_mode="quiet",
+        speak_on_pc=True,
+        unknown_car_sound_enabled=True,
+    )
+    w2 = CameraWatcher(config=cfg_quiet, snapshot_path=tmp_path / "s2.jpg", doorcam_dir=tmp_path / "d2")
+    with (
+        patch(
+            "core.camera_watcher._classify_arrival_with_vision",
+            return_value={
+                "is_vehicle": True,
+                "is_owner_car": True,
+                "vehicle_description": "silver hatchback",
+                "people_count": 0,
+                "source": "vision",
+            },
+        ),
+        patch("core.camera_watcher.play_unknown_car_alert_sound") as sound_mock,
+        patch("core.camera_watcher.subprocess.run") as run_mock,
+        patch("core.camera_watcher.shutil.which", return_value="/usr/bin/notify-send"),
+        patch("core.tts.announce") as announce_mock,
+    ):
+        alert2 = w2.process_detections(hit, jpeg, now=1000.0)
+        assert alert2 is not None
+        assert alert2["is_owner_car"] is True
+        sound_mock.assert_not_called()
+        announce_mock.assert_not_called()
+        notify_cmd = run_mock.call_args[0][0]
+        assert notify_cmd[notify_cmd.index("-u") + 1] == "normal"
+
+    # 3. Owner car in "ignore" mode -> suppressed completely, but added to stationary_boxes
+    cfg_ignore = CameraConfig(
+        enabled=True,
+        name="Okno Vhod",
+        rtsp_url="rtsp://example/stream",
+        confirm_frames=1,
+        motion_threshold=0.0,
+        vision_verify=True,
+        owner_vehicles=["silver hatchback"],
+        owner_car_mode="ignore",
+        speak_on_pc=True,
+        unknown_car_sound_enabled=True,
+    )
+    w3 = CameraWatcher(config=cfg_ignore, snapshot_path=tmp_path / "s3.jpg", doorcam_dir=tmp_path / "d3")
+    with (
+        patch(
+            "core.camera_watcher._classify_arrival_with_vision",
+            return_value={
+                "is_vehicle": True,
+                "is_owner_car": True,
+                "vehicle_description": "silver hatchback",
+                "people_count": 0,
+                "source": "vision",
+            },
+        ),
+        patch.object(w3, "_emit_local_alert") as emit_mock,
+    ):
+        assert w3.process_detections(hit, jpeg, now=1000.0) is None
+        emit_mock.assert_not_called()
+        assert w3.status()["stationary_count"] == 1
+
+    # 4. Fail-open when offline / no API key -> is_owner_car=False so loud alert fires
+    from core.camera_watcher import _classify_arrival_with_vision
+
+    with patch("actions.screen_vision._get_gemini_api_key", return_value=""):
+        res = _classify_arrival_with_vision(jpeg, "Okno Vhod", owner_vehicles=["silver hatchback"])
+        assert res["is_vehicle"] is True
+        assert res["is_owner_car"] is False
+        assert res["source"] == "fail_open"
+
+
+def test_alert_sound_wav_synthesis_player_fallbacks_and_sink_floor(tmp_path: Path, monkeypatch):
+    import wave
+    from core.camera_watcher import (
+        _build_alert_sound_command,
+        _play_alert_sound_sync,
+        ensure_alert_sound_wav,
+        play_unknown_car_alert_sound,
+    )
+
+    # 1. WAV synthesis creates a valid hot-mastered 44.1 kHz 16-bit mono WAV
+    wav_path = ensure_alert_sound_wav(tmp_path / "alert.wav")
+    assert wav_path.is_file()
+    with wave.open(str(wav_path), "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getsampwidth() == 2
+        assert wf.getframerate() == 44100
+        assert wf.getnframes() > 40000
+
+    # 2. Player selection chain: mpv -> paplay -> pw-play -> aplay
+    with patch("core.camera_watcher.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c == "mpv" else None):
+        cmd = _build_alert_sound_command(wav_path, volume=145)
+        assert cmd is not None and cmd[0] == "mpv"
+        assert "--ao=pipewire" in cmd
+        assert "--load-scripts=no" in cmd
+        assert "--volume=145" in cmd
+        assert "--af=alimiter=limit=0.95" in cmd
+
+    with patch("core.camera_watcher.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c == "paplay" else None):
+        cmd = _build_alert_sound_command(wav_path, volume=145)
+        assert cmd is not None and cmd[0] == "paplay" and cmd[1].startswith("--volume=")
+
+    with patch("core.camera_watcher.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c == "pw-play" else None):
+        cmd = _build_alert_sound_command(wav_path, volume=145)
+        assert cmd is not None and cmd[0] == "pw-play" and "--volume=1.000" in cmd
+
+    # 3. Sink volume floor bumps when unmuted & below floor, then restores in finally
+    calls: list[list[str]] = []
+
+    class _Res:
+        def __init__(self, rc=0, stdout=""):
+            self.returncode = rc
+            self.stdout = stdout
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[:2] == ["pactl", "get-sink-mute"]:
+            return _Res(0, "Mute: no\n")
+        if cmd[:2] == ["pactl", "get-sink-volume"]:
+            return _Res(0, "Volume: front-left: 36045 /  55% / -15.5 dB\n")
+        return _Res(0, "")
+
+    with (
+        patch("core.camera_watcher.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c in {"mpv", "pactl"} else None),
+        patch("core.camera_watcher.subprocess.run", side_effect=fake_run),
+    ):
+        assert _play_alert_sound_sync(wav_path, volume=145, min_sink_volume=75) is True
+    assert ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "75%"] in calls
+    assert calls[-1] == ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "55%"]
+
+    # 4. Muted sink is NOT unmuted or volume-bumped
+    calls.clear()
+
+    def fake_run_muted(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[:2] == ["pactl", "get-sink-mute"]:
+            return _Res(0, "Mute: yes\n")
+        if cmd[:2] == ["pactl", "get-sink-volume"]:
+            return _Res(0, "Volume: front-left: 20000 /  30%\n")
+        return _Res(0, "")
+
+    with (
+        patch("core.camera_watcher.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c in {"mpv", "pactl"} else None),
+        patch("core.camera_watcher.subprocess.run", side_effect=fake_run_muted),
+    ):
+        _play_alert_sound_sync(wav_path, volume=145, min_sink_volume=75)
+    assert not any(c[:2] == ["pactl", "set-sink-volume"] for c in calls)
+
+    # 5. KUREK_DISABLE_ALERT_SOUND=1 keeps test runs silent
+    monkeypatch.setenv("KUREK_DISABLE_ALERT_SOUND", "1")
+    assert play_unknown_car_alert_sound(sound_path=str(wav_path), async_play=False) is False
+
+
+def test_vision_classify_model_fallback_and_reference_images(tmp_path: Path):
+    import sys
+    import types as pytypes
+    from core.camera_watcher import VISION_MODEL_FALLBACKS, _classify_arrival_with_vision
+
+    ref_img = tmp_path / "owner_car.jpg"
+    ref_img.write_bytes(_make_jpeg(size=(320, 180), color=(150, 150, 155)))
+    live_jpeg = _make_jpeg(size=(640, 360), color=(20, 20, 25))
+
+    tried_models: list[str] = []
+    seen_parts: list[int] = []
+
+    class _FakeResp:
+        def __init__(self, text: str):
+            self.text = text
+
+    class _FakeModels:
+        def generate_content(self, *, model, contents):
+            tried_models.append(model)
+            seen_parts.append(len(contents))
+            if model == VISION_MODEL_FALLBACKS[0]:
+                raise RuntimeError("transient 503")
+            return _FakeResp(
+                '```json\n{"is_vehicle": true, "is_owner_car": false, '
+                '"vehicle_description": "black Audi A3", "people_count": 2}\n```'
+            )
+
+    class _FakeClient:
+        def __init__(self, **_kwargs):
+            self.models = _FakeModels()
+
+    fake_types = pytypes.SimpleNamespace(
+        Part=pytypes.SimpleNamespace(
+            from_text=lambda text: ("text", text),
+            from_bytes=lambda data, mime_type: ("bytes", len(data), mime_type),
+        )
+    )
+    fake_genai = pytypes.SimpleNamespace(Client=_FakeClient, types=fake_types)
+    fake_google = pytypes.SimpleNamespace(genai=fake_genai)
+
+    with (
+        patch("actions.screen_vision._get_gemini_api_key", return_value="fake-key"),
+        patch.dict(sys.modules, {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types}),
+    ):
+        res = _classify_arrival_with_vision(
+            live_jpeg,
+            "Okno Vhod",
+            owner_vehicles=["silver hatchback"],
+            owner_vehicle_images=[str(ref_img)],
+            vehicle_bbox=(0.2, 0.25, 0.6, 0.75),
+        )
+    assert tried_models == list(VISION_MODEL_FALLBACKS)
+    assert res["is_vehicle"] is True
+    assert res["is_owner_car"] is False
+    assert res["vehicle_description"] == "black Audi A3"
+    assert res["people_count"] == 2
+    # Live frame (2) + zoomed crop (2) + reference image (2) + final prompt (1) = 7 parts
+    assert seen_parts[-1] == 7
+
+
+def test_load_camera_config_new_fields_and_camera_watch_check_mutes_alarm(tmp_path: Path):
+    cfg_file = tmp_path / "camera.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "name": "Okno Vhod",
+                "rtsp_url": "rtsp://x/1",
+                "model_name": "yolo11s",
+                "intra_op_threads": 4,
+                "alert_classes": ["car", "truck", "bus"],
+                "owner_vehicles": ["silver hatchback"],
+                "owner_vehicle_images": [str(tmp_path / "owner.jpg")],
+                "owner_car_mode": "quiet",
+                "unknown_car_sound_enabled": True,
+                "unknown_car_sound_volume": 150,
+                "unknown_car_min_sink_volume": 80,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_camera_config(cfg_file)
+    assert cfg is not None
+    assert cfg.model_name == "yolo11s"
+    assert cfg.model_path.endswith("yolo11s.onnx")
+    assert cfg.intra_op_threads == 4
+    assert cfg.alert_classes == ["car", "truck", "bus"]
+    assert cfg.owner_vehicles == ["silver hatchback"]
+    assert cfg.owner_car_mode == "quiet"
+    assert cfg.unknown_car_sound_volume == 150
+    assert cfg.unknown_car_min_sink_volume == 80
+
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    with (
+        patch("actions.camera_watch.get_camera_watcher", return_value=watcher),
+        patch("actions.camera_watch.capture_rtsp_frame", return_value=_make_jpeg()),
+        patch("actions.camera_watch._describe_frame_with_vision", return_value="Empty courtyard."),
+        patch.object(watcher, "trigger_test_alert") as trig_mock,
+    ):
+        out = camera_watch({"action": "check"})
+        assert out == "Empty courtyard."
+        assert trig_mock.call_args.kwargs.get("play_sound") is False
+        assert trig_mock.call_args.kwargs.get("speak") is False
+
+
+def test_camera_watch_describe_falls_back_on_api_error():
+    import sys
+    import types as pytypes
+    from actions.camera_watch import _describe_frame_with_vision
+    from core.camera_watcher import VISION_MODEL_FALLBACKS
+
+    class _FakeAPIError(Exception):
+        """Simulates google.genai.errors.APIError / httpx.TimeoutException."""
+
+    tried: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, *, model, contents):
+            tried.append(model)
+            if model == VISION_MODEL_FALLBACKS[0]:
+                raise _FakeAPIError("429 rate limited")
+            return pytypes.SimpleNamespace(text="A black Audi A3 is parked outside.")
+
+    class _FakeClient:
+        def __init__(self, **_kwargs):
+            self.models = _FakeModels()
+
+    fake_types = pytypes.SimpleNamespace(
+        Part=pytypes.SimpleNamespace(
+            from_text=lambda text: ("text", text),
+            from_bytes=lambda data, mime_type: ("bytes", len(data), mime_type),
+        )
+    )
+    fake_genai = pytypes.SimpleNamespace(Client=_FakeClient, types=fake_types)
+    fake_google = pytypes.SimpleNamespace(genai=fake_genai)
+
+    with (
+        patch("actions.screen_vision._get_gemini_api_key", return_value="fake-key"),
+        patch.dict(sys.modules, {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types}),
+    ):
+        desc = _describe_frame_with_vision(_make_jpeg(), "")
+    assert tried == list(VISION_MODEL_FALLBACKS)
+    assert desc == "A black Audi A3 is parked outside."
+
+
+def test_out_of_roi_person_or_cat_does_not_set_occluded():
+    from core.camera_watcher import _detect_with_occluders
+
+    jpeg = _make_jpeg(size=(640, 360))
+    # Large indoor person/cat on far right (x: 0.78..0.99) outside roi=(0.08, 0.20, 0.66, 0.88)
+    sess_outside = _FakeSession(
+        [
+            (0, 0.92, (565.0, 320.0, 130.0, 260.0)),
+            (15, 0.88, (560.0, 330.0, 120.0, 220.0)),
+        ]
+    )
+    hits, occluded = _detect_with_occluders(
+        jpeg, sess_outside, roi=(0.08, 0.20, 0.66, 0.88), conf_thresh=0.38
+    )
+    assert hits == []
+    assert occluded is False
+
+    # Same large cat INSIDE roi sets occluded=True
+    sess_inside = _FakeSession([(15, 0.88, (240.0, 330.0, 160.0, 220.0))])
+    _, occluded_in = _detect_with_occluders(
+        jpeg, sess_inside, roi=(0.08, 0.20, 0.66, 0.88), conf_thresh=0.38
+    )
+    assert occluded_in is True
+
+
+def test_rejections_deduplicated_and_prioritized_over_background_anchors(tmp_path: Path, capsys):
+    from core.camera_watcher import _detect_with_occluders
+
+    jpeg = _make_jpeg(size=(640, 360))
+    # 10 overlapping low-conf pre-NMS car anchors + 1 higher-conf truck anchor + 5 out-of-ROI car anchors
+    dets = [(2, 0.16 + i * 0.01, (240.0 + i, 330.0, 160.0, 120.0)) for i in range(10)]
+    dets.append((7, 0.34, (245.0, 330.0, 165.0, 125.0)))
+    dets.extend([(2, 0.70 + i * 0.01, (570.0, 330.0, 100.0, 100.0)) for i in range(5)])
+    sess = _FakeSession(dets)
+
+    rejs: list[dict] = []
+    hits, _ = _detect_with_occluders(
+        jpeg, sess, roi=(0.08, 0.20, 0.66, 0.88), conf_thresh=0.38, rejections=rejs
+    )
+    assert hits == []
+    # Deduplicated to 1 per (reason, label): ('roi','car'), ('conf','truck'), ('conf','car')
+    assert len(rejs) == 3
+    truck_rej = next(r for r in rejs if r["label"] == "truck")
+    assert truck_rej["conf"] == 0.34
+
+    # _log_rejections puts high-priority state/conf rejections ahead of background 'roi'/'area'
+    cfg = CameraConfig(enabled=True, rtsp_url="rtsp://x/1", speak_on_pc=False)
+    watcher = CameraWatcher(config=cfg, snapshot_path=tmp_path / "snap.jpg")
+    watcher._log_rejections(rejs, ts=1000.0)
+    out = capsys.readouterr().out
+    assert out.index("reason=conf label=truck conf=0.34") < out.index("reason=roi label=car")
+
+
+def test_sink_audio_state_multichannel_and_failed_mute_check(tmp_path: Path):
+    from core.camera_watcher import _get_default_sink_audio_state, _play_alert_sound_sync, ensure_alert_sound_wav
+
+    class _Res:
+        def __init__(self, rc=0, stdout=""):
+            self.returncode = rc
+            self.stdout = stdout
+
+    # Multi-channel unbalanced output takes max channel (80%)
+    def fake_multich(cmd, **_kwargs):
+        if cmd[:2] == ["pactl", "get-sink-mute"]:
+            return _Res(0, "Mute: no\n")
+        return _Res(0, "Volume: front-left: 26214 / 40% / -23 dB, front-right: 52428 / 80% / -5 dB\n")
+
+    with (
+        patch("core.camera_watcher.shutil.which", return_value="/usr/bin/pactl"),
+        patch("core.camera_watcher.subprocess.run", side_effect=fake_multich),
+    ):
+        vol, muted = _get_default_sink_audio_state()
+        assert vol == 80
+        assert muted is False
+
+    # Failed get-sink-mute fails safe as muted=True so volume is NEVER bumped blindly
+    calls: list[list[str]] = []
+
+    def fake_mute_fail(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[:2] == ["pactl", "get-sink-mute"]:
+            return _Res(1, "")
+        return _Res(0, "")
+
+    wav = ensure_alert_sound_wav(tmp_path / "a.wav")
+    with (
+        patch("core.camera_watcher.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c in {"mpv", "pactl"} else None),
+        patch("core.camera_watcher.subprocess.run", side_effect=fake_mute_fail),
+    ):
+        _play_alert_sound_sync(wav, volume=145, min_sink_volume=75)
+    assert not any(c[:2] == ["pactl", "set-sink-volume"] for c in calls)
+
+
+def test_coerce_bool_handles_stringified_json_booleans():
+    from core.camera_watcher import _coerce_bool
+
+    assert _coerce_bool("false", True) is False
+    assert _coerce_bool("0", True) is False
+    assert _coerce_bool("no", True) is False
+    assert _coerce_bool("true", False) is True
+    assert _coerce_bool("1", False) is True
+    assert _coerce_bool(False, True) is False
+    assert _coerce_bool(None, False) is False

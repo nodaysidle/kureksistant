@@ -19,6 +19,7 @@ from typing import Any
 from PIL import Image
 
 from core.camera_watcher import (
+    VISION_MODEL_FALLBACKS,
     capture_rtsp_frame,
     detect_vehicles,
     get_camera_watcher,
@@ -27,7 +28,7 @@ from core.camera_watcher import (
 
 
 def _describe_frame_with_vision(jpeg_bytes: bytes, question: str) -> str:
-    """Uses Gemini Vision (reusing screen_vision's key loader) on a camera frame."""
+    """Uses Gemini Vision (with verified model fallbacks) on a camera frame."""
     from actions.screen_vision import _get_gemini_api_key
 
     api_key = _get_gemini_api_key()
@@ -44,7 +45,7 @@ def _describe_frame_with_vision(jpeg_bytes: bytes, question: str) -> str:
             rgb.save(buf, format="JPEG", quality=82)
             resized_bytes = buf.getvalue()
 
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(api_key=api_key, http_options={"timeout": 15_000})
         prompt = (
             question
             or "Look through the window at the courtyard/entrance outside. "
@@ -52,15 +53,27 @@ def _describe_frame_with_vision(jpeg_bytes: bytes, question: str) -> str:
             "entrance area (ignore the parked car far on the right edge and any indoor "
             "objects or cats unless asked). Answer in natural spoken sentences."
         )
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=[
-                types.Part.from_bytes(data=resized_bytes, mime_type="image/jpeg"),
-                prompt,
-            ],
-        )
-        return (resp.text or "").strip()
-    except Exception as exc:
+        contents: list[Any] = [
+            types.Part.from_bytes(data=resized_bytes, mime_type="image/jpeg"),
+            types.Part.from_text(text=prompt),
+        ]
+        last_err: Exception | None = None
+        for model_name in VISION_MODEL_FALLBACKS:
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                )
+                text = (resp.text or "").strip()
+                if text:
+                    return text
+            except Exception as exc:  # google-genai APIError & httpx.TimeoutException subclass Exception
+                last_err = exc
+                continue
+        if last_err is not None:
+            print(f"[CameraWatch] Vision error: {last_err}", flush=True)
+        return ""
+    except (ImportError, OSError, ValueError, TypeError) as exc:
         print(f"[CameraWatch] Vision error: {exc}", flush=True)
         return ""
 
@@ -118,7 +131,9 @@ def camera_watch(parameters: dict[str, Any] | None = None, **_: Any) -> str:
     question = str(params.get("question", "")).strip()
     vision_desc = _describe_frame_with_vision(frame, question)
     if vision_desc:
-        watcher.trigger_test_alert(jpeg_bytes=frame, message=vision_desc, speak=False)
+        watcher.trigger_test_alert(
+            jpeg_bytes=frame, message=vision_desc, speak=False, play_sound=False
+        )
         return vision_desc
 
     # Local YOLO fallback if Gemini Vision is unavailable
@@ -130,10 +145,15 @@ def camera_watch(parameters: dict[str, Any] | None = None, **_: Any) -> str:
             summary = f"Detected at {cfg.name}: {labels}."
         else:
             summary = f"No vehicles currently detected in the {cfg.name} courtyard."
-        watcher.trigger_test_alert(jpeg_bytes=frame, message=summary, speak=False)
+        watcher.trigger_test_alert(
+            jpeg_bytes=frame, message=summary, speak=False, play_sound=False
+        )
         return summary
     watcher.trigger_test_alert(
-        jpeg_bytes=frame, message=f"Snapshot captured from {cfg.name}.", speak=False
+        jpeg_bytes=frame,
+        message=f"Snapshot captured from {cfg.name}.",
+        speak=False,
+        play_sound=False,
     )
     return f"Captured frame from {cfg.name}, but vision analysis is unavailable."
 
