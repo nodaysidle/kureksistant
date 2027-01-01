@@ -47,4 +47,4 @@ You control the rules and local memory ledger. Corrections preserve history. For
 
 ---
 
-[CC BY-NC 4.0](LICENSE) · Derived from FatihMakes’ JARVIS (“MARK 53”) · Kureksistant by [NODAYSIDLE](https://github.com/nodaysidle) · [Attribution](NOTICE)
+Source available, [CC BY-NC 4.0](LICENSE) · Derived from FatihMakes’ JARVIS (“MARK 53”) · Kureksistant by [NODAYSIDLE](https://github.com/nodaysidle) · [Attribution](NOTICE)
